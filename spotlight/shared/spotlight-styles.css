@@ -1,15 +1,39 @@
-/* spotlight-styles.css - Shared CSS styles for spotlight components */
-/* Consolidates common styles between overlay.js embedded CSS and popup.css */
-
-/* Default accent colors for fallback */
-:root {
+:root, :host {
     --spotlight-accent-color: rgb(214, 166, 255);
     --spotlight-accent-color-15: rgba(214, 166, 255, 0.15);
     --spotlight-accent-color-20: rgba(214, 166, 255, 0.2);
     --spotlight-accent-color-80: rgba(214, 166, 255, 0.8);
 }
 
-/* Base container styles (shared between overlay and popup) */
+*, *::before, *::after { box-sizing: border-box; }
+
+:host {
+    all: initial !important;
+    color-scheme: dark;
+}
+
+dialog {
+    position: fixed;
+    inset: min(29vh, max(12px, 50vh - 170px)) auto auto 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 0;
+    width: min(650px, 92vw);
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    box-shadow: 0 20px 60px rgb(0 0 0 / 38%);
+}
+
+dialog::backdrop { background: rgb(0 0 0 / 12%); }
+
+@media (prefers-reduced-motion: no-preference) {
+    dialog[open] { animation: appear 120ms ease-out; }
+    @keyframes appear {
+        from { opacity: 0; transform: translate(-50%, -5px); }
+    }
+}
+
 .arcify-spotlight-container {
     background: #2D2D2D;
     border-radius: 12px;
@@ -31,16 +55,30 @@
 
 /* Search icon styles */
 .arcify-spotlight-search-icon {
-    width: 20px;
-    height: 20px;
-    margin-right: 12px;
     opacity: 0.6;
     flex-shrink: 0;
+    width: 15px;
+    height: 15px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    margin-right: 17px;
+    position: relative;
 }
 
-/* Base input styles (will be enhanced with !important rules in overlay context) */
+.arcify-spotlight-search-icon::after {
+    content: "";
+    width: 7px;
+    height: 2px;
+    background: currentColor;
+    position: absolute;
+    top: 12px;
+    left: 10px;
+    transform: rotate(45deg);
+}
+
 .arcify-spotlight-input {
     flex: 1;
+    min-width: 0;
     background: transparent;
     border: none;
     color: #ffffff;
@@ -62,13 +100,11 @@
 
 /* Results container styles */
 .arcify-spotlight-results {
-    max-height: 270px;
+    max-height: min(350px, calc(70dvh - 70px));
     overflow-y: auto;
     padding: 8px 0;
-    scroll-behavior: smooth;
     scrollbar-width: none;
-    /* Firefox */
-    -ms-overflow-style: none;
+    overscroll-behavior: contain;
     /* IE and Edge */
 }
 

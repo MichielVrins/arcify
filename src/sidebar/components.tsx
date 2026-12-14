@@ -1,3 +1,5 @@
+import { Favicon } from './Favicon';
+import { groupSplitTabs } from './splitTabs';
 import { CSS } from '@dnd-kit/utilities';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import {
@@ -32,8 +34,12 @@ export interface TabActions {
   closingKeys: ReadonlySet<string>;
   onActivate(row: TabRowViewModel): void;
   onClose(row: TabRowViewModel): void;
+  onArchive(row: TabRowViewModel): void;
   onRequestRename(row: TabRowViewModel): void;
+  onCopyUrl(row: TabRowViewModel): void;
   onDuplicate(row: TabRowViewModel): void;
+  onReset(row: TabRowViewModel): void;
+  onToggleMute(row: TabRowViewModel): void;
   onToggleFavorite(row: TabRowViewModel): void;
   onTogglePinned(row: TabRowViewModel): void;
   onReplaceUrl(row: TabRowViewModel): void;
@@ -57,12 +63,15 @@ function InlineRename({
 }: InlineRenameProps) {
   const [draft, setDraft] = useState(initialTitle);
   const inputRef = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
 
   useEffect(() => {
     inputRef.current?.select();
   }, []);
 
   const commit = () => {
+    if (done.current) return;
+    done.current = true;
     const title = draft.trim();
     if (title && title !== initialTitle) {
       actions.onRenameCommit(renameKey, title);
@@ -82,11 +91,13 @@ function InlineRename({
       onClick={event => event.stopPropagation()}
       onPointerDown={event => event.stopPropagation()}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
         if (event.key === 'Enter') {
           event.preventDefault();
           commit();
         } else if (event.key === 'Escape') {
           event.preventDefault();
+          done.current = true;
           actions.onRenameCancel();
         }
       }}
@@ -122,6 +133,7 @@ function NewFolderDraft({
 }
 
 export interface PinnedTreeActions extends TabActions {
+  showAllOpenTabs: boolean;
   onToggleFolder(folderId: string): void;
   onRequestFolderRename(folderId: string): void;
   onRequestSubfolder(folderId: string): void;
@@ -262,7 +274,6 @@ function Draggable({
   className = '',
 }: DraggableProps) {
   const {
-    attributes,
     listeners,
     setNodeRef,
     transform,
@@ -284,8 +295,6 @@ function Draggable({
       className={className}
       data-reorder-key={id}
       {...listeners}
-      {...attributes}
-      tabIndex={undefined}
     >
       {children}
     </div>
@@ -313,24 +322,40 @@ function TabContextMenuContent({
       <ContextMenuItem onSelect={() => actions.onRequestRename(row)}>
         Rename
       </ContextMenuItem>
+      <ContextMenuItem onSelect={() => actions.onCopyUrl(row)}>
+        Copy URL
+      </ContextMenuItem>
       <ContextMenuItem onSelect={() => actions.onDuplicate(row)}>
         Duplicate Tab
       </ContextMenuItem>
-      <ContextMenuSeparator />
-      {row.pinned ? (
-        <ContextMenuItem onSelect={() => actions.onToggleFavorite(row)}>
-          {row.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+      {row.open ? (
+        <ContextMenuItem onSelect={() => actions.onToggleMute(row)}>
+          {row.muted ? 'Unmute Tab' : 'Mute Tab'}
         </ContextMenuItem>
       ) : null}
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={() => actions.onToggleFavorite(row)}>
+        {row.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+      </ContextMenuItem>
       <ContextMenuItem onSelect={() => actions.onTogglePinned(row)}>
         {row.pinned ? 'Unpin Tab' : 'Pin Tab'}
       </ContextMenuItem>
+      {row.navigatedAway ? (
+        <ContextMenuItem onSelect={() => actions.onReset(row)}>
+          Back to Pinned URL
+        </ContextMenuItem>
+      ) : null}
       {row.pinned && row.open ? (
         <ContextMenuItem onSelect={() => actions.onReplaceUrl(row)}>
           Replace Pinned URL
         </ContextMenuItem>
       ) : null}
       <ContextMenuSeparator />
+      {row.canArchive ? (
+        <ContextMenuItem onSelect={() => actions.onArchive(row)}>
+          Archive Tab
+        </ContextMenuItem>
+      ) : null}
       <ContextMenuItem onSelect={() => actions.onClose(row)}>
         {row.open ? 'Close Tab' : 'Remove Pinned Tab'}
       </ContextMenuItem>
@@ -340,6 +365,35 @@ function TabContextMenuContent({
         </ContextMenuItem>
       ) : null}
     </ContextMenuContent>
+  );
+}
+
+function middleClickClose(row: TabRowViewModel, actions: TabActions) {
+  return (event: React.MouseEvent) => {
+    if (event.button !== 1 || !row.open || event.target instanceof HTMLInputElement) return;
+    event.preventDefault();
+    actions.onClose(row);
+  };
+}
+
+function AudioButton({ row, actions }: { row: TabRowViewModel; actions: TabActions }) {
+  if (!row.audible && !row.muted) return null;
+  return (
+    <button
+      className="tab-audio"
+      title={row.muted ? 'Unmute Tab' : 'Mute Tab'}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation();
+        actions.onToggleMute(row);
+      }}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M11 4 5 9H2v6h3l6 5z" />
+        <path d={row.muted ? 'm16 9 6 6m0-6-6 6' : 'M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14'} />
+      </svg>
+    </button>
   );
 }
 
@@ -372,37 +426,64 @@ export function TabRow({
             ref={rowRef}
             className={`tab ${row.active ? 'active' : ''} ${row.open ? '' : 'inactive bookmark-only'}`}
             onClick={() => actions.onActivate(row)}
+            onAuxClick={middleClickClose(row, actions)}
           >
             <div className="tab-surface">
-          <img className="tab-favicon" src={row.faviconUrl} alt="" />
-          {row.navigatedAway ? <span className="tab-url-changed-slash visible">/</span> : null}
-          <div className="tab-details">
-            {renaming ? (
-              <InlineRename
-                renameKey={renameKey}
-                initialTitle={row.title}
-                actions={actions}
-                className="tab-title-input"
-              />
-            ) : (
-              <span className="tab-title-display">{row.title}</span>
-            )}
-            {row.navigatedAway ? (
-              <span className="tab-domain-display">
-                {hostname(row.url)}
-              </span>
-            ) : null}
-          </div>
-          <button
-            className={row.open ? 'tab-close' : 'tab-remove'}
-            title={row.open ? 'Close Tab' : 'Remove Pinned Tab'}
-            onClick={event => {
-              event.stopPropagation();
-              actions.onClose(row);
-            }}
-          >
-            {row.open ? (row.pinned ? '−' : '×') : '×'}
-          </button>
+              {row.navigatedAway ? (
+                <>
+                  <button
+                    className="tab-favicon pinned-back"
+                    title={`Back to ${row.pinnedUrl}`}
+                    onPointerDown={event => event.stopPropagation()}
+                    onClick={event => {
+                      event.stopPropagation();
+                      actions.onReset(row);
+                    }}
+                  >
+                    <Favicon row={row} />
+                    <span aria-hidden="true">↩</span>
+                  </button>
+                  <span className="tab-url-changed-slash visible">/</span>
+                </>
+              ) : (
+                <Favicon className="tab-favicon" row={row} />
+              )}
+              <div className="tab-details">
+                {renaming ? (
+                  <InlineRename
+                    renameKey={renameKey}
+                    initialTitle={row.title}
+                    actions={actions}
+                    className="tab-title-input"
+                  />
+                ) : (
+                  <button
+                    className="tab-title-display"
+                    title={row.title}
+                    aria-current={row.active ? 'page' : undefined}
+                    onKeyDown={event => {
+                      if (event.key === 'F2') actions.onRequestRename(row);
+                    }}
+                  >
+                    {row.title}
+                  </button>
+                )}
+                {row.navigatedAway ? (
+                  <span className="tab-domain-display">{hostname(row.url)}</span>
+                ) : null}
+              </div>
+              <AudioButton row={row} actions={actions} />
+              <button
+                className={row.open ? 'tab-close' : 'tab-remove'}
+                title={row.open ? 'Close Tab' : 'Remove Pinned Tab'}
+                onPointerDown={event => event.stopPropagation()}
+                onClick={event => {
+                  event.stopPropagation();
+                  actions.onClose(row);
+                }}
+              >
+                {row.open ? (row.pinned ? '−' : '×') : '×'}
+              </button>
             </div>
           </div>
         </ContextMenuTrigger>
@@ -445,10 +526,15 @@ export function FavoritesBar({ favorites, actions }: FavoritesBarProps) {
                     <button
                       className={`pinned-favicon ${row.active ? 'active' : ''}`}
                       title={row.title}
+                      aria-current={row.active ? 'page' : undefined}
+                      onKeyDown={event => {
+                        if (event.key === 'F2') actions.onRequestRename(row);
+                      }}
                       onMouseDown={event => event.preventDefault()}
+                      onAuxClick={middleClickClose(row, actions)}
                       onClick={() => actions.onActivate(row)}
                     >
-                      <img src={row.faviconUrl} alt={row.title} />
+                      <Favicon row={row} alt={row.title} />
                     </button>
                   </ContextMenuTrigger>
                   <TabContextMenuContent row={row} actions={actions} />
@@ -572,9 +658,22 @@ function FolderHeader({
               className="folder-title-input"
             />
           ) : (
-            <span className="folder-title">{folder.title}</span>
+            <button
+              className="folder-title"
+              title={folder.title}
+              aria-expanded={expanded}
+              onKeyDown={event => {
+                if (event.key === 'F2') actions.onRequestFolderRename(folder.id);
+                if (event.key === (expanded ? 'ArrowLeft' : 'ArrowRight')) {
+                  event.preventDefault();
+                  actions.onToggleFolder(folder.id);
+                }
+              }}
+            >
+              {folder.title}
+            </button>
           )}
-          <button className={`folder-toggle ${expanded ? '' : 'collapsed'}`} />
+          <span aria-hidden="true" className={`folder-toggle ${expanded ? '' : 'collapsed'}`} />
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -607,8 +706,10 @@ export function FolderNode({
   const expanded = expandedFolderIds.has(folder.id);
   const hasOpenTabs = containsOpenTab(folder.children, rowByItemId);
   const visibleOpenLinks = useMemo(
-    () => expanded ? [] : openLinks(folder.children, rowByItemId),
-    [expanded, folder.children, rowByItemId],
+    () => expanded ? [] : openLinks(folder.children, rowByItemId).filter(
+      link => actions.showAllOpenTabs || rowByItemId[link.id].active,
+    ),
+    [expanded, folder.children, rowByItemId, actions.showAllOpenTabs],
   );
   const animatedOpenLinks = useAnimatedItems(visibleOpenLinks, pinnedLinkKey);
   return (
@@ -657,7 +758,7 @@ export function FolderNode({
       ) : null}
       {!expanded && animatedOpenLinks.length > 0 ? (
         <div className="folder-collapsed-tabs">
-          {animatedOpenLinks.map(({ item, entering, exiting }) => (
+          {animatedOpenLinks.map(({ item, entering, exiting }) => rowByItemId[item.id] && (
             <TabRow
               key={item.id}
               row={rowByItemId[item.id]}
@@ -717,37 +818,6 @@ interface TemporaryTabsProps {
   onCleanAll(): void;
 }
 
-interface AnimatedTabRow {
-  item: TabRowViewModel;
-  entering: boolean;
-  exiting: boolean;
-}
-
-function groupSplitTabs(rows: AnimatedTabRow[]): AnimatedTabRow[][] {
-  const splitPairs = new Map<number, AnimatedTabRow[]>();
-  for (const row of rows) {
-    if (row.item.splitViewId == null) continue;
-    const pair = splitPairs.get(row.item.splitViewId) || [];
-    pair.push(row);
-    splitPairs.set(row.item.splitViewId, pair);
-  }
-
-  const pairedIds = new Set(
-    [...splitPairs.entries()]
-      .filter(([, pair]) => pair.length === 2 && pair.every(row => !row.exiting))
-      .map(([splitViewId]) => splitViewId),
-  );
-  const renderedPairs = new Set<number>();
-
-  return rows.flatMap(row => {
-    const splitViewId = row.item.splitViewId;
-    if (splitViewId == null || !pairedIds.has(splitViewId)) return [[row]];
-    if (renderedPairs.has(splitViewId)) return [];
-    renderedPairs.add(splitViewId);
-    return [splitPairs.get(splitViewId) as AnimatedTabRow[]];
-  });
-}
-
 function SplitPairDropZone({ target }: { target: DropTarget }) {
   const { setNodeRef } = useDroppable({
     id: `temporary-split-between:${target.index}`,
@@ -758,12 +828,12 @@ function SplitPairDropZone({ target }: { target: DropTarget }) {
 
 export function TemporaryTabs({ tabs, actions, onCleanAll }: TemporaryTabsProps) {
   const animatedTabs = useAnimatedItems(tabs, tabRowKey);
-  const tabGroups = groupSplitTabs(animatedTabs);
+  const tabGroups = groupSplitTabs(animatedTabs, row => row.exiting ? null : row.item.splitViewId);
   return (
     <div className="temporary-tabs">
       <div className="temp-header">
         <div className="divider-line" />
-        <button className="clean-tabs-btn" onClick={onCleanAll}>Clean All</button>
+        <button className="clean-tabs-btn" disabled={!tabs.length} onClick={onCleanAll}>Clean All</button>
       </div>
       <div className="tabs-container" data-tab-type="temporary">
         {tabGroups.map(group => {
@@ -831,82 +901,140 @@ export function ConfirmDialog({
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    cancelRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onCancel]);
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   return (
-    <div className="confirm-dialog-backdrop" role="presentation" onMouseDown={onCancel}>
-      <div
-        className="confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="confirm-dialog-title"
-        aria-describedby="confirm-dialog-message"
-        onMouseDown={event => event.stopPropagation()}
-      >
-        <h2 id="confirm-dialog-title">{title}</h2>
-        <p id="confirm-dialog-message">{message}</p>
-        <div className="confirm-dialog-actions">
-          <button ref={cancelRef} type="button" onClick={onCancel}>Cancel</button>
-          <button type="button" className="danger" onClick={onConfirm}>
-            {confirmLabel}
-          </button>
-        </div>
+    <dialog
+      ref={ref}
+      className="confirm-dialog"
+      aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-message"
+      onCancel={onCancel}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) onCancel();
+      }}
+    >
+      <h2 id="confirm-dialog-title">{title}</h2>
+      <p id="confirm-dialog-message">{message}</p>
+      <div className="confirm-dialog-actions">
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="danger" onClick={onConfirm}>
+          {confirmLabel}
+        </button>
       </div>
-    </div>
+    </dialog>
   );
 }
 
 interface SidebarFooterProps {
-  archiveOpen: boolean;
   archivedTabs: ArchivedTab[];
-  onToggleArchive(): void;
-  onRestore(tab: ArchivedTab): void;
+  onRestore(tab: ArchivedTab): Promise<boolean>;
   onNewFolder(): void;
   onOpenSettings(): void;
 }
 
 export function SidebarFooter({
-  archiveOpen,
   archivedTabs,
-  onToggleArchive,
   onRestore,
   onNewFolder,
   onOpenSettings,
 }: SidebarFooterProps) {
+  const panel = useRef<HTMLDivElement>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  const search = query.trim().toLowerCase();
+  const matches = archiveOpen
+    ? archivedTabs.filter(tab => !search || tab.name.toLowerCase().includes(search) ||
+        tab.url.toLowerCase().includes(search))
+    : [];
+  const restore = async (tab: ArchivedTab) => {
+    if (restoring) return;
+    setRestoring(true);
+    try {
+      if (await onRestore(tab)) panel.current?.hidePopover();
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   return (
     <div className="sidebar-footer">
-      {archiveOpen ? (
-        <div className="archived-tabs-popup visible">
-          <h3>Archived</h3>
-          <div className="archived-tabs-list">
-            {archivedTabs.map(tab => (
-              <button key={`${tab.url}:${tab.archivedAt}`} onClick={() => onRestore(tab)}>
-                {tab.name}
-              </button>
-            ))}
-          </div>
-          {archivedTabs.length === 0 ? (
-            <div className="no-archived-tabs-message">No archived tabs.</div>
-          ) : null}
-        </div>
-      ) : null}
-      <div className="sidebar-options-container collection-options-container footer-options-container">
-        <button className="collection-options footer-options-toggle" title="Options">•••</button>
-        <div className="sidebar-options-dropdown collection-options-dropdown">
-          <button onClick={onToggleArchive}>Archived Tabs</button>
-          <button onClick={onNewFolder}>New Folder</button>
-          <div className="options-separator" />
-          <button onClick={onOpenSettings}>Settings</button>
-        </div>
+      <button
+        type="button"
+        className="collection-options footer-options-toggle"
+        title="Options"
+        aria-label="Options"
+        popoverTarget="sidebar-options"
+      >•••</button>
+      <div
+        ref={panel}
+        id="sidebar-options"
+        popover="auto"
+        onToggle={event => {
+          if (event.newState === 'closed') {
+            setArchiveOpen(false);
+            setQuery('');
+          }
+        }}
+        className={archiveOpen ? 'archived-tabs-popup' : 'collection-options-dropdown'}
+      >
+        {archiveOpen ? (
+          <>
+            <div className="archive-heading">
+              <h3>Archived Tabs</h3>
+              <button aria-label="Close archive" onClick={() => panel.current?.hidePopover()}>×</button>
+            </div>
+            <input
+              autoFocus
+              type="search"
+              placeholder="Search archived tabs"
+              aria-label="Search archived tabs"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && matches[0]) {
+                  event.preventDefault();
+                  void restore(matches[0]);
+                }
+              }}
+            />
+            <div className="archived-tabs-list">
+              {matches.map(tab => (
+                <button
+                  key={tab.url}
+                  className="archived-tab-item"
+                  title={tab.url}
+                  disabled={restoring}
+                  onClick={() => void restore(tab)}
+                >
+                  <Favicon row={{ url: tab.url, tabId: null }} />
+                  <span>{tab.name}</span>
+                </button>
+              ))}
+            </div>
+            {!matches.length ? (
+              <div className="no-archived-tabs-message">
+                {archivedTabs.length ? 'No matching tabs.' : 'No archived tabs.'}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <button onClick={() => setArchiveOpen(true)}>Archived Tabs</button>
+            <button onClick={() => { panel.current?.hidePopover(); onNewFolder(); }}>New Folder</button>
+            <div className="options-separator" />
+            <button onClick={() => { panel.current?.hidePopover(); onOpenSettings(); }}>Settings</button>
+          </>
+        )}
       </div>
     </div>
   );

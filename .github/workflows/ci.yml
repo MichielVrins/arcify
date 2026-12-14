@@ -28,8 +28,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck and package extension
+      - name: Test, typecheck and package extension
         run: |
+          pnpm test
           pnpm run typecheck
           pnpm run build:zip
 

@@ -1,189 +1,128 @@
-import { Logger } from '../../logger.js';
 import { SelectionManager } from './selection-manager.js';
 import { SpotlightMessageClient } from './message-client.js';
-import { SharedSpotlightLogic } from './shared-component-logic.js';
+import { combineResults, createSpotlight, renderResults } from './shared-component-logic.js';
 import { SpotlightUtils } from './ui-utilities.js';
-
-export function getSpotlightMarkup(placeholder) {
-    return `
-        <div class="arcify-spotlight-input-wrapper">
-            <svg class="arcify-spotlight-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="11" cy="11" r="8"></circle>
-                <path d="m21 21-4.35-4.35"></path>
-            </svg>
-            <input
-                type="text"
-                class="arcify-spotlight-input"
-                placeholder="${SpotlightUtils.escapeHtml(placeholder)}"
-                spellcheck="false"
-                autocomplete="off"
-                autocorrect="off"
-                autocapitalize="off"
-            >
-        </div>
-        <div class="arcify-spotlight-results">
-            <div class="arcify-spotlight-loading">Loading...</div>
-        </div>
-    `;
-}
-
-export function focusSpotlightInput(input) {
-    if (!input) return;
-
-    const focus = () => {
-        if (!input.isConnected) return;
-        input.ownerDocument.defaultView?.focus();
-        input.focus({ preventScroll: true });
-        input.select();
-        input.scrollLeft = 0;
-    };
-
-    focus();
-    requestAnimationFrame(focus);
-    setTimeout(focus, 50);
-}
+import { SpotlightTabMode } from './search-types.js';
 
 export function mountSpotlightController({
-    root,
-    mode,
-    initialValue = '',
-    onBeforeAction = () => {},
-    onEscape = () => {},
+    root, mode, initialValue = '', onSuccess = () => {}, onEscape = () => {},
 }) {
-    const input = root.querySelector('.arcify-spotlight-input');
-    const resultsContainer = root.querySelector('.arcify-spotlight-results');
-    if (!input || !resultsContainer) {
-        throw new Error('Spotlight shell is missing its input or results container');
-    }
-
-    const selectionManager = new SelectionManager(resultsContainer);
-    let currentResults = [];
-    let instantSuggestion = null;
-    let asyncSuggestions = [];
+    const { input, results } = createSpotlight(root);
+    const selection = new SelectionManager(results, input);
     let requestSequence = 0;
+    let timer;
+    let busy = false;
+    let instant;
 
-    function displayEmptyState() {
-        resultsContainer.innerHTML =
-            '<div class="arcify-spotlight-empty">Start typing to search tabs, bookmarks, and history</div>';
-        currentResults = [];
-        instantSuggestion = null;
-        asyncSuggestions = [];
-        selectionManager.updateResults([]);
+    function display(items, reset = false, empty = 'Start typing to search tabs, bookmarks, and history') {
+        renderResults(results, items, empty);
+        selection.updateResults(items, reset);
     }
 
-    function updateDisplay() {
-        currentResults = SharedSpotlightLogic.combineResults(
-            instantSuggestion,
-            asyncSuggestions,
-        );
-        selectionManager.updateResults(currentResults);
-        if (currentResults.length === 0) {
-            displayEmptyState();
-            return;
-        }
-        SharedSpotlightLogic.updateResultsDisplay(
-            resultsContainer,
-            [],
-            currentResults,
-            mode,
-        );
-    }
-
-    async function loadResults(query) {
-        const sequence = ++requestSequence;
-        try {
-            const results = await SpotlightMessageClient.getSuggestions(query, mode);
-            if (sequence !== requestSequence) return;
-            asyncSuggestions = results || [];
-            updateDisplay();
-        } catch (error) {
-            if (sequence !== requestSequence) return;
-            Logger.error('[Spotlight] Search failed:', error);
-            asyncSuggestions = [];
-            updateDisplay();
-        }
-    }
-
-    function handleInstantInput() {
+    function refresh(typed = false) {
         const query = input.value.trim();
-        instantSuggestion = query
-            ? SpotlightUtils.generateInstantSuggestion(query)
-            : null;
-        if (!query) asyncSuggestions = [];
-        updateDisplay();
-    }
-
-    function handleAsyncSearch() {
-        void loadResults(input.value.trim());
-    }
-
-    async function handleResultAction(result) {
-        if (!result) return;
-        try {
-            onBeforeAction(result);
-            await SpotlightMessageClient.handleResult(result, mode);
-        } catch (error) {
-            Logger.error('[Spotlight] Result action failed:', error);
+        const sequence = ++requestSequence;
+        clearTimeout(timer);
+        instant = SpotlightUtils.generateInstantSuggestion(query);
+        // Never allow Enter to use a result left over from a previous query.
+        display(instant ? [instant] : [], true, 'Loading tabs…');
+        const local = SpotlightMessageClient.getSuggestions(query);
+        void local.then(matches => {
+            if (sequence === requestSequence) display(combineResults(instant, matches));
+        });
+        if (typed && query.length >= 2 && !instant?.url) {
+            timer = setTimeout(async () => {
+                const [matches, remote] = await Promise.all([local, SpotlightMessageClient.getAutocomplete(query)]);
+                if (sequence === requestSequence && remote.length) {
+                    display(combineResults(instant, matches, remote));
+                }
+            }, 200);
         }
     }
 
-    input.addEventListener('input', () => {
-        handleInstantInput();
-        handleAsyncSearch();
-    });
-    input.addEventListener(
-        'keydown',
-        SharedSpotlightLogic.createKeyDownHandler(
-            selectionManager,
-            handleResultAction,
-            onEscape,
-        ),
-    );
-    const relayKey = ({ key, code, altKey, ctrlKey, metaKey, shiftKey }) => {
-        if ((key.length === 1 && !altKey && !ctrlKey && !metaKey) || key === 'Backspace' || key === 'Delete') {
-            const start = input.selectionStart ?? input.value.length;
-            const end = input.selectionEnd ?? start;
-            if (key.length === 1) {
-                input.setRangeText(key, start, end, 'end');
-            } else if (start !== end) {
-                input.setRangeText('', start, end, 'end');
-            } else if (key === 'Backspace' && start > 0) {
-                input.setRangeText('', start - 1, start, 'end');
-            } else if (key === 'Delete' && start < input.value.length) {
-                input.setRangeText('', start, start + 1, 'end');
+    function dispose() {
+        clearTimeout(timer);
+        requestSequence++;
+    }
+
+    async function run(result, destination = mode) {
+        if (!result || busy) return;
+        busy = true;
+        dispose();
+        const ok = await SpotlightMessageClient.handleResult(result, destination);
+        busy = false;
+        if (ok) {
+            onSuccess();
+        } else if (root.isConnected) {
+            display([], true, 'Couldn’t open this result. Edit the search to try again.');
+        }
+    }
+
+    function keyDown(event) {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (selection.handleKeyDown(event)) return;
+        if (event.key === 'Enter' || event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.repeat) return;
+            if (event.key === 'Escape') {
+                if (mode === SpotlightTabMode.CURRENT_TAB && !initialValue && input.value) {
+                    input.value = '';
+                    refresh();
+                } else onEscape();
+            } else if ((event.ctrlKey || event.metaKey) && instant) {
+                void run(instant, SpotlightTabMode.NEW_TAB);
+            } else {
+                void run(selection.getSelectedResult());
             }
-            input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-            return;
         }
-        const navigationKey = key === 'Tab'
-            ? (shiftKey ? 'ArrowUp' : 'ArrowDown')
-            : key;
-        input.dispatchEvent(new KeyboardEvent('keydown', {
-            key: navigationKey,
-            code,
-            altKey,
-            ctrlKey,
-            metaKey,
-            shiftKey,
-            bubbles: true,
-            cancelable: true,
-        }));
-    };
-    SharedSpotlightLogic.setupResultClickHandling(
-        resultsContainer,
-        handleResultAction,
-        () => currentResults,
-    );
+    }
+
+    input.addEventListener('keydown', keyDown);
+    input.addEventListener('input', event => {
+        if (!event.isComposing) refresh(true);
+    });
+    input.addEventListener('compositionstart', dispose);
+    input.addEventListener('compositionend', () => refresh(true));
+    results.addEventListener('mousedown', event => event.preventDefault());
+    results.addEventListener('click', event => {
+        const item = event.target.closest('.arcify-spotlight-result-item');
+        if (item) void run(selection.results[Number(item.dataset.index)]);
+    });
+
+    // A Chrome side panel can retain keyboard focus after opening a page dialog.
+    // Forward only editing/navigation keys, leaving browser shortcuts alone.
+    function relayKey(event) {
+        const { key } = event;
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? start;
+        if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === 'a') {
+            input.select();
+        } else if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End') {
+            let at = key === 'Home' ? 0 : input.value.length;
+            if (key === 'ArrowLeft') at = start === end ? Math.max(0, start - 1) : start;
+            if (key === 'ArrowRight') at = start === end ? Math.min(at, end + 1) : end;
+            input.setSelectionRange(at, at);
+        } else if (key.length === 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            input.setRangeText(key, start, end, 'end');
+            refresh(true);
+        } else if (key === 'Backspace' || key === 'Delete') {
+            const from = start === end && key === 'Backspace' ? Math.max(0, start - 1) : start;
+            const to = start === end && key === 'Delete' ? Math.min(input.value.length, end + 1) : end;
+            input.setRangeText('', from, to, 'end');
+            refresh(true);
+        } else {
+            keyDown(new KeyboardEvent('keydown', event));
+        }
+    }
+
+    function focus() {
+        input.focus({ preventScroll: true });
+        input.select();
+    }
 
     input.value = initialValue;
-    displayEmptyState();
-    if (initialValue.trim()) handleInstantInput();
-    void loadResults(initialValue.trim());
-    focusSpotlightInput(input);
-
-    return {
-        focus: () => focusSpotlightInput(input),
-        refresh: () => loadResults(input.value.trim()),
-        relayKey,
-    };
+    refresh();
+    focus();
+    return { focus, refresh, relayKey, dispose };
 }

@@ -1,3 +1,4 @@
+import { Favicon } from './Favicon';
 import {
   DndContext,
   DragOverlay,
@@ -41,7 +42,7 @@ export interface SidebarAppProps {
   temporaryRows: TabRowViewModel[];
   expandedFolderIds: Set<string>;
   archivedTabs: ArchivedTab[];
-  archiveOpen: boolean;
+  notice: string;
   folderPendingDeletion: { id: string; title: string } | null;
   tabActions: TabActions;
   treeActions: PinnedTreeActions;
@@ -50,8 +51,7 @@ export interface SidebarAppProps {
   onNewTab(): void;
   onCancelFolderDeletion(): void;
   onConfirmFolderDeletion(): void;
-  onToggleArchive(): void;
-  onRestoreArchive(tab: ArchivedTab): void;
+  onRestoreArchive(tab: ArchivedTab): Promise<boolean>;
   onNewFolder(): void;
   onOpenSettings(): void;
 }
@@ -64,6 +64,32 @@ const dropZoneCollisionDetection: CollisionDetection = args => {
     ),
   });
 };
+
+// Pick a readable foreground even if a custom color opposes the OS theme.
+function surfaceScheme(color: string | null) {
+  if (!color || !/^#[a-f0-9]{6}$/i.test(color)) return 'light dark';
+  const [r, g, b] = [1, 3, 5].map(index => {
+    const channel = parseInt(color.slice(index, index + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? 'light' : 'dark';
+}
+
+function navigateRows(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const selector = 'button:is(.tab-title-display, .folder-title, .pinned-favicon)';
+  const target = event.target;
+  if (!(target instanceof HTMLButtonElement) || !target.matches(selector)) return;
+  const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(selector)]
+    .filter(button => !button.closest('.closing'));
+  const index = rows.indexOf(target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+    : index + (event.key === 'ArrowDown' ? 1 : -1);
+  rows[next]?.focus();
+}
 
 export function SidebarApp(props: SidebarAppProps) {
   const [activeDrag, setActiveDrag] = useState<DragItem | null>(null);
@@ -87,9 +113,10 @@ export function SidebarApp(props: SidebarAppProps) {
     );
   const pinned = sidebarItems(props.pinnedItems);
   const style = {
+    colorScheme: surfaceScheme(props.surfaceColor),
     '--collection-bg-color': props.surfaceColor || 'var(--sidebar-surface)',
     '--collection-bg-color-dark': props.surfaceColor
-      ? `color-mix(in srgb, ${props.surfaceColor} 92%, black)`
+      ? `color-mix(in srgb, ${props.surfaceColor} 92%, currentColor)`
       : 'var(--sidebar-surface-hover)',
     '--sidebar-dialog-surface': props.surfaceColor || 'var(--sidebar-dialog-surface-default)',
   } as CSSProperties;
@@ -148,7 +175,7 @@ export function SidebarApp(props: SidebarAppProps) {
       const row = props.temporaryRows.find(tab => tab.tabId === activeDrag.tabId);
       return row ? (
         <div className="drag-overlay-preview tab">
-          <img className="tab-favicon" src={row.faviconUrl} alt="" />
+          <Favicon className="tab-favicon" row={row} />
           <span>{row.title}</span>
         </div>
       ) : null;
@@ -161,7 +188,7 @@ export function SidebarApp(props: SidebarAppProps) {
     const row = props.rowByItemId[item.id];
     return row ? (
       <div className="drag-overlay-preview tab">
-        <img className="tab-favicon" src={row.faviconUrl} alt="" />
+        <Favicon className="tab-favicon" row={row} />
         <span>{row.title}</span>
       </div>
     ) : null;
@@ -176,7 +203,7 @@ export function SidebarApp(props: SidebarAppProps) {
       onDragCancel={handleDragCancel}
       onDragEnd={handleDragEnd}
     >
-      <div className="sidebar-container" style={style}>
+      <div className="sidebar-container" style={style} onKeyDown={navigateRows}>
         <FavoritesBar favorites={favorites} actions={props.tabActions} />
         <div className="tabs-view collections-list">
           <div className="sidebar-view collection">
@@ -196,9 +223,7 @@ export function SidebarApp(props: SidebarAppProps) {
               />
             </div>
             <SidebarFooter
-              archiveOpen={props.archiveOpen}
               archivedTabs={props.archivedTabs}
-              onToggleArchive={props.onToggleArchive}
               onRestore={props.onRestoreArchive}
               onNewFolder={props.onNewFolder}
               onOpenSettings={props.onOpenSettings}
@@ -206,6 +231,9 @@ export function SidebarApp(props: SidebarAppProps) {
           </div>
         </div>
         <div className="new-tab-btn-container">
+          <div className={props.notice ? 'url-copy-toast show' : 'url-copy-toast'} role="status">
+            {props.notice}
+          </div>
           <button className="new-tab-btn" onClick={props.onNewTab}>
             <span>+</span> New Tab
           </button>

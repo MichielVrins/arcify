@@ -66,32 +66,14 @@ export class WebsiteNameExtractor {
     }
 
 
-    // Tier 3: Parse hostname to readable name (fallback)
+    // Keep local addresses and unfamiliar domains recognizable instead of
+    // labelling every .nl site "Nl" or every IPv4 address by its final octet.
     parseHostnameToName(hostname) {
-        if (!hostname) return null;
-
-        try {
-            // Remove common subdomains
-            let name = hostname.replace(/^(www|m|mobile|app|api|cdn|static)\./, '');
-
-            // Remove TLD for cleaner display
-            name = name.replace(/\.(com|org|net|edu|gov|mil|int|co|io|ly|me|tv|app|dev|ai)$/, '');
-
-            // Handle special cases
-            if (name.includes('.')) {
-                // For multi-part domains, use the main part
-                const parts = name.split('.');
-                name = parts[parts.length - 1]; // Last part before TLD
-            }
-
-            // Capitalize first letter
-            return name.charAt(0).toUpperCase() + name.slice(1);
-        } catch {
-            return hostname;
-        }
+        if (!hostname) return '';
+        const match = hostname.match(/^([^.]+)\.[a-z]{2,}$/i);
+        if (!match) return hostname;
+        return match[1][0].toUpperCase() + match[1].slice(1);
     }
-
 }
 
-// Singleton instance for reuse
 export const websiteNameExtractor = new WebsiteNameExtractor();

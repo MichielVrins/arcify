@@ -1,0 +1,1 @@
+document.addEventListener("DOMContentLoaded",function(){document.addEventListener("click",function(t){if(t.target.hasAttribute("data-scroll-to")){t.preventDefault();const o=t.target.getAttribute("data-scroll-to"),e=document.querySelector("."+o);e&&e.scrollIntoView({behavior:"smooth"})}t.target.id==="open-options"&&(t.preventDefault(),chrome.runtime.openOptionsPage())})});

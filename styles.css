@@ -58,7 +58,7 @@ body,
 
 .favorite-title-input,
 .folder-title-input {
-    background: rgba(255, 255, 255, 0.55);
+    background: color-mix(in srgb, currentColor 9%, transparent);
     border: 1px solid rgba(0, 0, 0, 0.25);
     border-radius: 6px;
     color: inherit;
@@ -192,23 +192,18 @@ body,
     }
 }
 
-.confirm-dialog-backdrop {
-    align-items: center;
+.confirm-dialog::backdrop {
     background: rgba(20, 18, 18, 0.28);
-    display: flex;
-    inset: 0;
-    justify-content: center;
-    padding: 20px;
-    position: fixed;
-    z-index: 1100;
 }
 
 .confirm-dialog {
+    margin: auto;
+    color: inherit;
     background: var(--sidebar-dialog-surface);
     border: 1px solid rgba(45, 32, 28, 0.12);
     border-radius: 14px;
     box-shadow: 0 18px 48px rgba(25, 18, 16, 0.24);
-    max-width: 320px;
+    max-width: min(320px, calc(100vw - 32px));
     padding: 18px;
     width: 100%;
 }
@@ -219,7 +214,7 @@ body,
 }
 
 .confirm-dialog p {
-    color: rgba(30, 24, 22, 0.72);
+    opacity: 0.8;
     line-height: 1.45;
     margin: 0;
 }
@@ -232,7 +227,7 @@ body,
 }
 
 .confirm-dialog-actions button {
-    background: rgba(255, 255, 255, 0.58);
+    background: color-mix(in srgb, currentColor 8%, transparent);
     border: 1px solid rgba(45, 32, 28, 0.14);
     border-radius: 8px;
     color: inherit;
@@ -242,7 +237,7 @@ body,
 }
 
 .confirm-dialog-actions button:hover {
-    background: rgba(255, 255, 255, 0.9);
+    background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .confirm-dialog-actions button.danger {
@@ -319,6 +314,7 @@ h3 {
 }
 
 .sidebar-container {
+    color: light-dark(#242323, #f8f8f8);
     background-color: var(--collection-bg-color, rgba(255, 255, 255, 0.1));
     padding: 16px 8px 8px;
     display: flex;
@@ -414,12 +410,6 @@ h3 {
     min-height: 0;
 }
 
-.collection-options-container {
-    position: relative;
-    display: flex;
-    align-items: center;
-}
-
 .collection-options {
     display: flex;
     align-items: center;
@@ -427,7 +417,7 @@ h3 {
     background: none;
     border: none;
     font-size: 20px;
-    color: #101010bd;
+    color: inherit;
     cursor: pointer;
     padding: 4px 2px;
     border-radius: 8px;
@@ -437,35 +427,37 @@ h3 {
     background-color: rgba(0, 0, 0, 0.1);
 }
 
-.collection-options-dropdown {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    background-color: #ECEFF1;
-    border-radius: 8px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    display: none;
-    flex-direction: column;
+#sidebar-options {
+    position: fixed;
+    inset: auto 10px 92px auto;
+    max-height: calc(100vh - 106px);
+    background: light-dark(#fff, #292a2d);
+    color: light-dark(#222, #f8f8f8);
+    border: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+    padding: 5px;
     min-width: 150px;
-    z-index: 1000;
+    flex-direction: column;
 }
 
-.collection-options-container:hover .collection-options-dropdown {
+#sidebar-options:popover-open {
     display: flex;
 }
 
 .collection-options-dropdown button {
     background: none;
     border: none;
-    padding: 8px 16px;
+    padding: 8px 12px;
+    border-radius: 8px;
     text-align: left;
     cursor: pointer;
-    color: #333;
+    color: inherit;
     font-size: 14px;
 }
 
 .collection-options-dropdown button:hover {
-    background-color: rgba(0, 0, 0, 0.05);
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
 }
 
 .options-separator {
@@ -506,6 +498,22 @@ h3 {
     border-radius: 8px;
 }
 
+button.folder-title,
+button.tab-title-display {
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+}
+
+button.folder-title:focus-visible,
+button.tab-title-display:focus-visible {
+    outline-offset: -1px;
+    border-radius: 3px;
+}
+
 .folder-title {
     flex: 1;
     white-space: nowrap;
@@ -530,7 +538,7 @@ h3 {
     width: 18px;
     height: 16px;
     margin-right: 8px;
-    fill: #101010bd;
+    fill: currentColor;
     opacity: 0.7;
     transition: transform 0.2s;
 }
@@ -582,7 +590,7 @@ h3 {
 }
 
 .folder-header:hover .folder-toggle::before {
-    border-top: 6px solid #1010107d;
+    border-top: 6px solid currentColor;
 }
 
 .folder-toggle.collapsed {
@@ -617,7 +625,7 @@ h3 {
 .tab-placeholder {
     display: flex;
     justify-content: center;
-    color: rgba(0, 0, 0, 0.5);
+    color: inherit;
     align-items: center;
     padding: 4px 12px;
     margin-bottom: 8px;
@@ -720,7 +728,7 @@ h3 {
 .clean-tabs-btn {
     background: none;
     border: none;
-    color: #101010bd;
+    color: inherit;
     font-size: 12px;
     padding: 4px 8px;
     border-radius: 4px;
@@ -744,7 +752,7 @@ h3 {
 .new-tab-btn {
     background-color: rgba(255, 255, 255, 0.2);
     border: none;
-    color: #333;
+    color: inherit;
     padding: 12px;
     border-radius: 12px;
     cursor: pointer;
@@ -836,7 +844,8 @@ h3 {
 }
 
 .tab.active .tab-surface {
-    background-color: #ECEFF1;
+    color: light-dark(#161616, #fff);
+    background-color: light-dark(#eceff1, #474a51);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
@@ -849,7 +858,7 @@ h3 {
     padding: 5px;
     border: 1px solid rgba(45, 32, 28, 0.12);
     border-radius: 18px;
-    background: rgba(255, 255, 255, 0.68);
+    background: light-dark(rgba(255, 255, 255, 0.68), rgba(0, 0, 0, 0.15));
     box-shadow: 0 3px 10px rgba(45, 32, 28, 0.10);
 }
 
@@ -872,7 +881,7 @@ h3 {
 }
 
 .split-tab-pair .tab.active .tab-surface {
-    background: rgba(45, 32, 28, 0.14);
+    background: color-mix(in srgb, currentColor 14%, transparent);
     box-shadow: none;
 }
 
@@ -908,6 +917,13 @@ h3 {
 
 /* Arc-like: when a pinned tab has navigated away, favicon becomes a back-to-pinned button */
 .tab-favicon.pinned-back {
+    box-sizing: content-box;
+    flex-shrink: 0;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    font-size: 16px;
+    line-height: 1;
     cursor: pointer;
     padding: 4px;
     margin: -4px 4px -4px -4px; /* keep layout stable despite padding */
@@ -921,6 +937,32 @@ h3 {
 
 .tab.active .tab-favicon.pinned-back:hover {
     background-color: rgba(0, 0, 0, 0.14);
+}
+
+.pinned-back span,
+.pinned-back:is(:hover, :focus-visible) img {
+    display: none;
+}
+
+.pinned-back:is(:hover, :focus-visible) span {
+    display: block;
+}
+
+.tab-audio {
+    display: grid;
+    place-items: center;
+    flex: 0 0 24px;
+    height: 24px;
+    margin-left: 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.tab-audio:hover {
+    background: rgba(0, 0, 0, 0.1);
 }
 
 /* Arc-like: "/" indicator next to favicon when pinned URL has changed */
@@ -983,7 +1025,7 @@ h3 {
 .tab-title-input:focus {
     outline: 1px solid var(--chrome-blue-color);
     /* Simple focus indicator */
-    background-color: rgba(255, 255, 255, 0.5);
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .tab-domain-display {
@@ -1017,7 +1059,7 @@ h3 {
     height: 28px;
     border: none;
     background: none;
-    color: rgba(0, 0, 0, 0.5);
+    color: inherit;
     font-size: 22px;
     cursor: pointer;
     display: flex;
@@ -1033,7 +1075,7 @@ h3 {
     height: 28px;
     border: none;
     background: none;
-    color: rgba(0, 0, 0, 0.5);
+    color: inherit;
     font-size: 22px;
     cursor: pointer;
     display: flex;
@@ -1045,8 +1087,7 @@ h3 {
     transition: opacity 0.2s ease, background-color 0.3s ease;
 }
 
-.tab:hover .tab-close,
-.tab:hover .tab-remove {
+.tab:is(:hover, :focus-within) :is(.tab-close, .tab-remove) {
     opacity: 1;
 }
 
@@ -1206,6 +1247,29 @@ h3 {
     font-size: 1rem;
 }
 
+.options-page [hidden] {
+    display: none;
+}
+
+.options-page summary {
+    cursor: pointer;
+    display: list-item;
+}
+
+#shortcutList {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    margin: 16px 0;
+    font-size: 14px;
+}
+
+#shortcutList dd {
+    margin: 0;
+    text-align: right;
+    opacity: 0.8;
+}
+
 .options-input {
     width: 100%;
     padding: 0.8rem 1rem;
@@ -1315,47 +1379,54 @@ h3 {
 }
 
 
-.footer-options-container {
-    margin-left: auto;
-}
-
-.footer-options-container .collection-options-dropdown {
-    top: auto;
-    right: 0;
-    bottom: 100%;
-}
-
-.archived-tabs-popup {
-    position: absolute;
-    right: 0;
-    bottom: calc(100% + 12px);
-    display: flex;
-    flex-direction: column;
-    opacity: 0;
-    width: min(280px, calc(100vw - 32px));
-    max-height: 280px;
-    overflow-y: auto;
-    z-index: 0;
-    transition: opacity 0.3s ease;
-    pointer-events: none;
+#sidebar-options.archived-tabs-popup {
+    width: min(320px, calc(100vw - 20px));
+    max-height: min(360px, calc(100vh - 106px));
     padding: 12px;
-    border-radius: 12px;
-    background: #ECEFF1;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+    gap: 8px;
 }
 
-.archived-tabs-popup.visible {
-    opacity: 1;
-    z-index: 2;
-    pointer-events: auto;
+.archive-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.archive-heading h3 {
+    color: inherit;
+    margin: 0;
+}
+
+.archive-heading button {
+    background: none;
+    border: 0;
+    color: inherit;
+    font-size: 18px;
+    cursor: pointer;
+    width: 24px;
+}
+
+.archived-tabs-popup input {
+    border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    background: transparent;
+    color: inherit;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font: inherit;
 }
 
 .archived-tabs-list {
-    overflow-y: scroll;
-    scrollbar-width: none;
+    overflow-y: auto;
+    scrollbar-width: thin;
 }
 
 .archived-tabs-list .archived-tab-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    color: inherit;
+    font: inherit;
     display: flex;
     align-items: center;
     padding: 6px 8px;
@@ -1368,7 +1439,7 @@ h3 {
 }
 
 .archived-tabs-list .archived-tab-item:hover {
-    background-color: #f0f0f0;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
 }
 
 .archived-tab-item img {
@@ -1387,7 +1458,7 @@ h3 {
 .no-archived-tabs-message {
     padding: 10px;
     text-align: center;
-    color: #101010bd;
+    color: inherit;
     font-style: italic;
 }
 
@@ -1426,79 +1497,6 @@ h3 {
     /* Add spacing above description */
     display: block;
     /* Ensure it's displayed as block */
-}
-
-/* Advanced Options Section */
-.advanced-options-section {
-    margin-bottom: 1.5rem;
-    border-top: 1px solid #e0e0e0;
-    padding-top: 1.5rem;
-}
-
-.advanced-options-toggle {
-    width: 100%;
-    background: none;
-    border: none;
-    padding: 0.8rem 0;
-    cursor: pointer;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 1rem;
-    font-weight: 600;
-    color: var(--options-text-color);
-    text-align: left;
-    transition: color 0.2s ease;
-}
-
-.advanced-options-toggle:hover {
-    color: var(--options-primary-color);
-}
-
-.advanced-options-chevron {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-right: 2px solid #999;
-    border-bottom: 2px solid #999;
-    transform: rotate(45deg);
-    transition: transform 0.3s ease;
-    margin-left: 8px;
-}
-
-.advanced-options-toggle.expanded .advanced-options-chevron {
-    transform: rotate(-135deg);
-}
-
-.advanced-options-content {
-    margin-top: 1rem;
-}
-
-.advanced-options-title {
-    font-size: 1.1rem;
-    font-weight: 600;
-    margin-bottom: 0.5rem;
-    color: var(--options-text-color);
-}
-
-.color-overrides-grid {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 1rem;
-    margin-top: 1rem;
-}
-
-.color-override-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-}
-
-.color-override-label {
-    font-weight: 500;
-    color: var(--options-text-color);
-    min-width: 80px;
 }
 
 .color-picker-wrapper {
@@ -1882,82 +1880,26 @@ h3 {
         border-color: rgba(255, 255, 255, 0.14);
     }
 
-    .confirm-dialog p {
-        color: rgba(255, 255, 255, 0.72);
+    .options-page {
+        color-scheme: dark;
+        --options-bg-color: #1c1d20;
+        --options-input-bg: #222326;
+        --options-text-color: #f4f4f4;
+        --options-primary-color: #ff958c;
     }
 
-    .confirm-dialog-actions button:not(.danger) {
-        background: rgba(255, 255, 255, 0.1);
-        border-color: rgba(255, 255, 255, 0.14);
+    .options-container {
+        background: #292a2d;
     }
 
-    .collection-options {
-        color: #ECEFF1;
+    .options-input,
+    .color-reset-btn {
+        background: #36373c;
+        border-color: #535459;
     }
 
-    .collection-options-dropdown button:hover {
-        background-color: rgba(255, 255, 255, 0.1);
-    }
-
-    .folder-name {
-        color: #ECEFF1;
-    }
-
-    .folder-toggle {
-        color: rgba(255, 255, 255, 0.8);
-    }
-
-    .tab-placeholder {
-        color: rgba(255, 255, 255, 0.5);
-        border: 2px dotted rgba(255, 255, 255, 0.2);
-    }
-
-    .clean-tabs-btn {
-        color: #E0E0E0;
-    }
-
-    .clean-tabs-btn:hover {
-        background-color: rgba(255, 255, 255, 0.1);
-    }
-
-    .divider-line {
-        background-color: rgba(255, 255, 255, 0.2);
-    }
-
-    .new-tab-btn {
-        color: #ECEFF1;
-    }
-
-    .tab-title-display,
-    .tab-title-input {
-        /* color: #fafafa; */
-        color: #ECEFF1;
-    }
-
-    .tab.active .tab-title-display,
-    .tab.active .tab-title-input {
-        color: #000000;
-    }
-
-    .tab-domain-display {
-        color: rgba(255, 255, 255, 0.8);
-    }
-
-    .archived-tabs-popup {
-        background: #263238;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-    }
-
-    .archived-tabs-list .archived-tab-item {
-        color: #ECEFF1;
-    }
-
-    .archived-tabs-list .archived-tab-item:hover {
-        background-color: rgba(255, 255, 255, 0.1);
-    }
-
-    .no-archived-tabs-message {
-        color: rgba(255, 255, 255, 0.6);
+    .color-reset-btn:hover {
+        background: #46474c;
     }
 
     .archiving-toggle-label {

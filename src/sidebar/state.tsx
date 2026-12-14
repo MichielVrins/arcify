@@ -6,17 +6,10 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { defaultDurableState } from './storage';
-import {
-  findPinnedItem,
-  insertPinnedItem,
-  movePinnedItem,
-  updatePinnedItem,
-} from './tree';
+import { findPinnedItem } from './tree';
 import type {
   DurableSidebarState,
-  ItemPlacement,
-  PinnedFolder,
-  PinnedItem,
+  SidebarSession,
   SidebarState,
   TabSnapshot,
 } from './types';
@@ -24,6 +17,8 @@ import type {
 export type SidebarAction =
   | {
       type: 'initialized';
+      session?: SidebarSession;
+      newTabPosition: 'top' | 'bottom';
       durable: DurableSidebarState;
       tabs: TabSnapshot[];
       tabIdByItemId: Record<string, number>;
@@ -35,31 +30,16 @@ export type SidebarAction =
       tabIdByItemId: Record<string, number>;
       itemIdByTabId: Record<number, string>;
       newTemporaryTabIds: number[];
-      temporaryInsertAfterByTabId: Record<number, number>;
       newTabPosition: 'top' | 'bottom';
     }
   | { type: 'initializationFailed'; error: string }
   | { type: 'toggleFolder'; folderId: string }
   | { type: 'replaceDurable'; durable: DurableSidebarState }
-  | {
-      type: 'movePinnedItem';
-      itemId: string;
-      parentId: string | null;
-      index: number;
-      placement: ItemPlacement;
-    }
-  | {
-      type: 'insertPinnedItem';
-      item: PinnedItem;
-      parentId: string | null;
-      index: number;
-      placement: ItemPlacement;
-    }
-  | { type: 'renameItem'; itemId: string; title: string }
   | { type: 'renameTemporary'; tabId: number; title: string }
-  | { type: 'moveTemporaryTab'; tabId: number; index: number };
+  | { type: 'moveTemporaryTab'; tabId: number; index: number }
+  | { type: 'placeDuplicate'; tabId: number; sourceId: number };
 
-const initialState: SidebarState = {
+export const initialState: SidebarState = {
   status: 'loading',
   error: null,
   durable: defaultDurableState(),
@@ -74,62 +54,35 @@ const initialState: SidebarState = {
   },
 };
 
-function reducer(state: SidebarState, action: SidebarAction): SidebarState {
+export function reducer(state: SidebarState, action: SidebarAction): SidebarState {
   switch (action.type) {
     case 'initialized':
+    case 'tabsSynchronized': {
+      const initializing = action.type === 'initialized';
+      const previous = initializing ? action.session : state.runtime;
+      const temporaryIds = new Set(
+        action.tabs.filter(tab => !action.itemIdByTabId[tab.id]).map(tab => tab.id),
+      );
+      const retained = (previous?.temporaryTabOrder || []).filter(id => temporaryIds.delete(id));
+      const newIds = new Set(initializing ? (previous ? temporaryIds : []) : action.newTemporaryTabIds);
+      const above: number[] = [];
+      const below: number[] = [];
+      for (const id of temporaryIds) {
+        if (action.newTabPosition === 'top' && newIds.has(id)) above.push(id);
+        else below.push(id);
+      }
+      const liveIds = new Set(action.tabs.map(tab => tab.id));
       return {
         status: 'ready',
         error: null,
-        durable: action.durable,
+        durable: initializing ? action.durable : state.durable,
         runtime: {
-          ...state.runtime,
           tabs: action.tabs,
-          temporaryTabOrder: action.tabs
-            .filter(tab => !action.itemIdByTabId[tab.id])
-            .map(tab => tab.id)
-            .sort((left, right) => left - right),
-          activeTabId: action.tabs.find(tab => tab.active)?.id ?? null,
-          tabIdByItemId: action.tabIdByItemId,
-          itemIdByTabId: action.itemIdByTabId,
-        },
-      };
-    case 'tabsSynchronized': {
-      const temporaryIds = new Set(
-        action.tabs
-          .filter(tab => !action.itemIdByTabId[tab.id])
-          .map(tab => tab.id),
-      );
-      const retainedOrder = state.runtime.temporaryTabOrder.filter(id =>
-        temporaryIds.has(id),
-      );
-      const knownIds = new Set(retainedOrder);
-      const discoveredIds = action.tabs
-        .map(tab => tab.id)
-        .filter(id => temporaryIds.has(id) && !knownIds.has(id))
-        .sort((left, right) => left - right);
-      const explicitlyNew = new Set(action.newTemporaryTabIds);
-      const regularDiscoveries = discoveredIds.filter(id => !explicitlyNew.has(id));
-      const newIds = discoveredIds.filter(id => explicitlyNew.has(id));
-      const configuredNewIds = newIds.filter(
-        id => action.temporaryInsertAfterByTabId[id] == null,
-      );
-      const temporaryTabOrder =
-        action.newTabPosition === 'top'
-          ? [...configuredNewIds, ...retainedOrder, ...regularDiscoveries]
-          : [...retainedOrder, ...regularDiscoveries, ...configuredNewIds];
-      for (const tabId of newIds) {
-        const sourceTabId = action.temporaryInsertAfterByTabId[tabId];
-        if (sourceTabId == null) continue;
-        const sourceIndex = temporaryTabOrder.indexOf(sourceTabId);
-        if (sourceIndex < 0) continue;
-        temporaryTabOrder.splice(sourceIndex + 1, 0, tabId);
-      }
-      return {
-        ...state,
-        runtime: {
-          ...state.runtime,
-          tabs: action.tabs,
-          temporaryTabOrder,
+          temporaryTabOrder: [...above.reverse(), ...retained, ...below],
+          temporaryTitles: Object.fromEntries(
+            Object.entries(previous?.temporaryTitles || {}).filter(([id]) => liveIds.has(Number(id))),
+          ),
+          expandedFolderIds: previous?.expandedFolderIds || [],
           activeTabId: action.tabs.find(tab => tab.active)?.id ?? null,
           tabIdByItemId: action.tabIdByItemId,
           itemIdByTabId: action.itemIdByTabId,
@@ -149,47 +102,6 @@ function reducer(state: SidebarState, action: SidebarAction): SidebarState {
     }
     case 'replaceDurable':
       return { ...state, durable: action.durable };
-    case 'movePinnedItem':
-      return {
-        ...state,
-        durable: {
-          ...state.durable,
-          pinnedItems: movePinnedItem(
-            state.durable.pinnedItems,
-            action.itemId,
-            action.parentId,
-            action.index,
-            action.placement,
-          ),
-        },
-      };
-    case 'insertPinnedItem':
-      return {
-        ...state,
-        durable: {
-          ...state.durable,
-          pinnedItems: insertPinnedItem(
-            state.durable.pinnedItems,
-            action.item,
-            action.parentId,
-            action.index,
-            action.placement,
-          ),
-        },
-      };
-    case 'renameItem':
-      return {
-        ...state,
-        durable: {
-          ...state.durable,
-          pinnedItems: updatePinnedItem(state.durable.pinnedItems, action.itemId, item => {
-            if (item.type === 'link') {
-              return { ...item, title: action.title, customTitle: true };
-            }
-            return { ...item, title: action.title } satisfies PinnedFolder;
-          }),
-        },
-      };
     case 'renameTemporary':
       return {
         ...state,
@@ -201,15 +113,18 @@ function reducer(state: SidebarState, action: SidebarAction): SidebarState {
           },
         },
       };
+    case 'placeDuplicate':
     case 'moveTemporaryTab': {
       const currentIndex = state.runtime.temporaryTabOrder.indexOf(action.tabId);
       const order = state.runtime.temporaryTabOrder.filter(
         id => id !== action.tabId,
       );
-      const targetIndex =
-        currentIndex >= 0 && currentIndex < action.index
-          ? action.index - 1
-          : action.index;
+      // onCreated can arrive before tabs.duplicate resolves. Reposition a
+      // copy even if it is already visible, but never lose it if its source closed.
+      const targetIndex = action.type === 'placeDuplicate'
+        ? order.indexOf(action.sourceId) + 1
+        : action.index - Number(currentIndex >= 0 && currentIndex < action.index);
+      if (action.type === 'placeDuplicate' && !targetIndex) return state;
       order.splice(Math.max(0, Math.min(targetIndex, order.length)), 0, action.tabId);
       return {
         ...state,

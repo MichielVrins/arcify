@@ -1,155 +1,71 @@
-// background-data-provider.js - Direct Chrome API implementation for background scripts
-
 import { BaseDataProvider } from './base-data-provider.js';
-import { AutocompleteProvider } from './autocomplete-provider.js';
+import { pinnedPresentation } from '../../../tabPresentation.js';
 import { Utils } from '../../../utils.js';
-import { Logger } from '../../../logger.js';
-
-const TAB_ACTIVITY_STORAGE_KEY = 'tabLastActivity';
+import { bindPin, readPins, recentTabs, sidebarKey } from '../../../tabSession.js';
 
 export class BackgroundDataProvider extends BaseDataProvider {
-    constructor() {
-        super();
-        this.autocompleteProvider = new AutocompleteProvider();
-        // Mark this as a background provider for reliable detection in minified builds
-        this.isBackgroundProvider = true;
+    // All tab and pin suggestions for a query use the same snapshot. Prefer
+    // this window when a pin has an open instance in several windows.
+    async getTabContext(source = {}) {
+        const [all, state] = await Promise.all([chrome.tabs.query({}), Utils.getSidebarState()]);
+        const visible = all.filter(tab => tab.id != null &&
+            Boolean(tab.incognito) === Boolean(source.incognito));
+        const [bindings, sessions] = await Promise.all([
+            readPins(visible),
+            chrome.storage.session.get([...new Set(visible.map(tab => sidebarKey(tab.windowId)))])
+        ]);
+
+        const links = new Map();
+        Utils.walkPinnedItems(state.pinnedItems, item => {
+            if (item.type === 'link' && item.url) links.set(item.id, item);
+        });
+        const tabs = await recentTabs(visible.map(tab => {
+            const pin = links.get(bindings[tab.id]?.pinnedItemId);
+            const alias = pin ? pinnedPresentation(pin, tab).title
+                : sessions[sidebarKey(tab.windowId)]?.temporaryTitles?.[tab.id];
+            return alias ? { ...tab, title: alias, originalTitle: tab.title } : tab;
+        }));
+        tabs.sort((a, b) => Number(b.windowId === source.windowId) - Number(a.windowId === source.windowId));
+        return { tabs, links, bindings, sessions };
     }
-    
-    // Only implement the small data fetchers using direct Chrome APIs
-    
-    async getOpenTabsData(query = '') {
-        try {
-            const tabs = await chrome.tabs.query({});
-            
-            const filteredTabs = tabs.filter(tab => {
-                if (!tab.title || !tab.url) return false;
-                if (!query) return true;
-                return tab.title.toLowerCase().includes(query.toLowerCase()) || 
-                       this.getSearchableUrl(tab.url).includes(query.toLowerCase());
+
+    async getPinnedTabsData(query = '', context) {
+        const { tabs, links, bindings, sessions } = context || await this.getTabContext();
+        const claimed = new Set();
+        const matches = [];
+        for (const item of links.values()) {
+            if (!this.matches(item, query)) continue;
+            const tab = tabs.find(tab => bindings[tab.id]?.pinnedItemId === item.id)
+                || tabs.find(tab => !sessions[sidebarKey(tab.windowId)] && !bindings[tab.id]
+                    && !claimed.has(tab.id) && tab.url === item.url);
+            if (tab) claimed.add(tab.id);
+            matches.push({
+                ...item, tabId: tab?.id ?? null, favIconUrl: tab?.favIconUrl,
+                windowId: tab?.windowId ?? null, isActive: Boolean(tab)
             });
-            
-            return filteredTabs;
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error querying tabs:', error);
-            return [];
         }
+        return matches;
     }
 
-    async getRecentTabsData(limit = 5) {
-        try {
-            const tabs = await chrome.tabs.query({});
-            const storage = await chrome.storage.local.get([TAB_ACTIVITY_STORAGE_KEY]);
-            const activityData = storage[TAB_ACTIVITY_STORAGE_KEY] || {};
-            
-            const recentTabs = tabs
-                .filter(tab => tab.url && tab.title)
-                .map(tab => ({
-                    ...tab,
-                    lastActivity: activityData[tab.id] || 0
-                }))
-                .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))
-                .slice(0, limit);
-                
-            return recentTabs;
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error getting recent tabs:', error);
-            return [];
-        }
-    }
-
-    async openPinnedTab(pinnedItemId, pinnedUrl) {
-        if (!pinnedItemId || !pinnedUrl) {
-            throw new Error('Pinned tab result is missing its item ID or URL');
-        }
-        const tab = await chrome.tabs.create({ url: pinnedUrl, active: false });
-        await Utils.setPinnedTabState(tab.id, { pinnedItemId, pinnedUrl });
-        await chrome.runtime.sendMessage({
-            action: 'pinnedTabOpened',
-            tabId: tab.id,
-            pinnedItemId
-        }).catch(() => {});
-        await chrome.tabs.update(tab.id, { active: true });
-        await chrome.windows.update(tab.windowId, { focused: true });
+    async openPinnedTab(pinnedItemId, pinnedUrl, source, reuseSource) {
+        if (!pinnedItemId || !pinnedUrl) throw new Error('Missing pin ID or URL');
+        const tab = reuseSource
+            ? await chrome.tabs.update(source.id, { url: pinnedUrl, active: true })
+            : await chrome.tabs.create({ windowId: source?.windowId, url: pinnedUrl, active: true });
+        await bindPin(tab.id, pinnedItemId, pinnedUrl);
     }
 
     async getBookmarksData(query) {
-        const bookmarks = await chrome.bookmarks.search(query);
-        return bookmarks.filter(bookmark => Boolean(bookmark.url));
+        return (await chrome.bookmarks.search(query)).filter(bookmark => Boolean(bookmark.url));
     }
 
     async getHistoryData(query) {
-        try {
-            const historyItems = await chrome.history.search({
-                text: query,
-                maxResults: 10,
-                startTime: Date.now() - (7 * 24 * 60 * 60 * 1000) // Last 7 days
-            });
-            return historyItems;
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error getting history:', error);
-            return [];
-        }
+        return chrome.history.search({
+            text: query, maxResults: 10, startTime: Date.now() - 7 * 24 * 60 * 60 * 1000
+        });
     }
 
     async getTopSitesData() {
-        try {
-            const topSites = await chrome.topSites.get();
-            return topSites;
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error getting top sites:', error);
-            return [];
-        }
+        return chrome.topSites.get();
     }
-
-    async getAutocompleteData(query) {
-        try {
-            return await this.autocompleteProvider.getAutocompleteSuggestions(query);
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error getting autocomplete data:', error);
-            return [];
-        }
-    }
-
-    async getPinnedTabsData(query = '') {
-        try {
-            const sidebarState = await Utils.getSidebarState();
-            const tabs = await chrome.tabs.query({});
-            const pinnedStatesById = await Utils.getPinnedTabStates();
-            const pinnedLinks = [];
-            Utils.walkPinnedItems(sidebarState.pinnedItems, item => {
-                if (item?.type === 'link' && item.url) {
-                    pinnedLinks.push(item);
-                }
-            });
-
-            const normalizedQuery = query.trim().toLowerCase();
-            const claimedTabIds = new Set();
-            return pinnedLinks
-                .filter(item => !normalizedQuery ||
-                    item.title.toLowerCase().includes(normalizedQuery) ||
-                    this.getSearchableUrl(item.url).includes(normalizedQuery))
-                .map(item => {
-                    const matchingTab = tabs.find(tab =>
-                        !claimedTabIds.has(tab.id) &&
-                        pinnedStatesById?.[tab.id]?.pinnedItemId === item.id
-                    ) || tabs.find(tab =>
-                        !claimedTabIds.has(tab.id) &&
-                        !pinnedStatesById?.[tab.id]?.pinnedItemId &&
-                        tab.url === item.url
-                    );
-                    if (matchingTab) claimedTabIds.add(matchingTab.id);
-                    return {
-                        ...item,
-                        tabId: matchingTab?.id || null,
-                        windowId: matchingTab?.windowId || null,
-                        isActive: Boolean(matchingTab)
-                    };
-                });
-        } catch (error) {
-            Logger.error('[BackgroundDataProvider] Error getting pinned tabs data:', error);
-            return [];
-        }
-    }
-
-
 }

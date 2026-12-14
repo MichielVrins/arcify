@@ -167,6 +167,10 @@ export function insertPinnedItem(
     sidebar.splice(Math.max(0, Math.min(index, sidebar.length)), 0, normalized);
     return [...favorites, ...sidebar];
   }
+  // A destination can disappear in a second window during a drag.
+  if (findPinnedItem(items, parentId)?.type !== 'folder') {
+    throw new Error('The destination folder no longer exists');
+  }
   return insertIntoParent(items, parentId, normalized, index);
 }
 

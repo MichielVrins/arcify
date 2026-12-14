@@ -1,3 +1,5 @@
+import { isBlankPage } from '../../tabPresentation.js';
+import { bindPin, pinKey, PIN_PREFIX } from '../../tabSession.js';
 import type { PinnedLink, RuntimeMessageMap, TabSnapshot } from './types';
 
 type SplitViewTab = chrome.tabs.Tab & { splitViewId?: number };
@@ -10,19 +12,24 @@ function toSnapshot(tab: chrome.tabs.Tab): TabSnapshot | null {
   ) {
     return null;
   }
-  const url = tab.url || tab.pendingUrl || `about:blank#arcify-tab-${tab.id}`;
+  const url = isBlankPage(tab.url) && tab.pendingUrl
+    ? tab.pendingUrl
+    : tab.url || 'about:blank';
   const splitViewId = (tab as SplitViewTab).splitViewId;
   return {
     id: tab.id,
     windowId: tab.windowId,
     index: tab.index,
-    title: tab.title || 'New Tab',
+    title: tab.title || '',
+    status: tab.status,
     url,
     favIconUrl: tab.favIconUrl,
     splitViewId: typeof splitViewId === 'number' && splitViewId >= 0 ? splitViewId : null,
     active: Boolean(tab.active),
     audible: Boolean(tab.audible),
+    muted: Boolean(tab.mutedInfo?.muted),
     discarded: Boolean(tab.discarded),
+    incognito: Boolean(tab.incognito),
   };
 }
 
@@ -32,13 +39,20 @@ export async function queryCurrentWindowTabs(): Promise<TabSnapshot[]> {
 }
 
 export async function activateTab(tabId: number): Promise<void> {
-  const tab = await chrome.tabs.get(tabId);
-  if (!tab.active) {
-    await chrome.tabs.highlight({
-      windowId: tab.windowId,
-      tabs: tab.index,
-    });
-  }
+  await chrome.tabs.update(tabId, { active: true });
+}
+
+export async function duplicateTab(tabId: number): Promise<number | undefined> {
+  const copy = await chrome.tabs.duplicate(tabId);
+  return copy?.id;
+}
+
+export async function resetPinnedTab(tabId: number, url: string): Promise<void> {
+  await chrome.tabs.update(tabId, { url, active: true });
+}
+
+export async function setTabMuted(tabId: number, muted: boolean): Promise<void> {
+  await chrome.tabs.update(tabId, { muted });
 }
 
 export async function createTab(url?: string): Promise<TabSnapshot> {
@@ -48,20 +62,20 @@ export async function createTab(url?: string): Promise<TabSnapshot> {
   return snapshot;
 }
 
-export async function closeTabSafely(tabId: number): Promise<void> {
+export async function closeTabsSafely(tabIds: number[], expectedUrl?: string): Promise<void> {
+  if (!tabIds.length) return;
   const tabs = await chrome.tabs.query({ currentWindow: true });
-  if (tabs.length === 1 && tabs[0]?.id === tabId) {
-    await chrome.tabs.create({ active: true });
+  const requested = new Set(tabIds);
+  // A tab can close or move to a different window during the exit animation.
+  const closing = tabs.flatMap(tab =>
+    tab.id != null && requested.has(tab.id) &&
+    (!expectedUrl || (tab.url === expectedUrl && !tab.pendingUrl)) ? [tab.id] : [],
+  );
+  if (!closing.length) return;
+  if (closing.length === tabs.length) {
+    await chrome.tabs.create({ windowId: tabs[0].windowId, active: true });
   }
-  await chrome.tabs.remove(tabId);
-}
-
-export async function closeTabsSafely(tabIds: number[]): Promise<void> {
-  if (tabIds.length === 0) return;
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  const remaining = tabs.filter(tab => tab.id != null && !tabIds.includes(tab.id));
-  if (remaining.length === 0) await chrome.tabs.create({ active: true });
-  await chrome.tabs.remove(tabIds);
+  await chrome.tabs.remove(closing);
 }
 
 export function faviconUrl(url: string, size = 32): string {
@@ -78,80 +92,50 @@ export async function sendRuntimeMessage<K extends keyof RuntimeMessageMap>(
 }
 
 export async function bindPinnedTab(tabId: number, item: PinnedLink): Promise<void> {
-  const stored = await chrome.storage.local.get('pinnedTabStatesById');
-  const states = (stored.pinnedTabStatesById || {}) as Record<
-    number,
-    { pinnedItemId: string; pinnedUrl: string }
-  >;
-  states[tabId] = { pinnedItemId: item.id, pinnedUrl: item.url };
-  await chrome.storage.local.set({ pinnedTabStatesById: states });
-  await sendRuntimeMessage({
-    action: 'ensurePinnedNavigationGuard',
-    tabId,
-  });
+  await bindPin(tabId, item.id, item.url);
 }
 
 export async function unbindPinnedTab(tabId: number): Promise<void> {
-  const stored = await chrome.storage.local.get('pinnedTabStatesById');
-  const states = (stored.pinnedTabStatesById || {}) as Record<number, unknown>;
-  delete states[tabId];
-  await chrome.storage.local.set({ pinnedTabStatesById: states });
-}
-
-export async function replacePinnedBindings(
-  itemIdByTabId: Record<number, string>,
-  pinnedUrlsByItemId: Record<string, string>,
-  currentWindowTabIds: number[],
-): Promise<void> {
-  const stored = await chrome.storage.local.get('pinnedTabStatesById');
-  const currentWindowTabs = new Set(currentWindowTabIds.map(String));
-  const existing = (stored.pinnedTabStatesById || {}) as Record<
-    string,
-    { pinnedItemId: string; pinnedUrl: string }
-  >;
-  const otherWindowStates = Object.fromEntries(
-    Object.entries(existing).filter(([tabId]) => !currentWindowTabs.has(tabId)),
-  );
-  const currentWindowStates = Object.fromEntries(
-    Object.entries(itemIdByTabId)
-      .filter(([, itemId]) => Boolean(pinnedUrlsByItemId[itemId]))
-      .map(([tabId, itemId]) => [
-        tabId,
-        { pinnedItemId: itemId, pinnedUrl: pinnedUrlsByItemId[itemId] },
-      ]),
-  );
-  await chrome.storage.local.set({
-    pinnedTabStatesById: { ...otherWindowStates, ...currentWindowStates },
-  });
+  await chrome.storage.session.remove(pinKey(tabId));
 }
 
 export interface ChromeTabEventHandlers {
+  windowId?: number;
   onChanged: () => void;
   onCreated?: (tab: chrome.tabs.Tab) => void;
 }
 
 export function subscribeToChromeTabs({
+  windowId,
   onChanged,
   onCreated,
 }: ChromeTabEventHandlers): () => void {
+  const local = (id?: number) => windowId == null || id == null || id === windowId;
   const created = (tab: chrome.tabs.Tab) => {
+    if (!local(tab.windowId)) return;
     onCreated?.(tab);
     onChanged();
   };
-  const updated = () => onChanged();
-  const removed = () => onChanged();
-  const moved = () => onChanged();
-  const activated = () => onChanged();
-  chrome.tabs.onCreated.addListener(created);
-  chrome.tabs.onUpdated.addListener(updated);
-  chrome.tabs.onRemoved.addListener(removed);
-  chrome.tabs.onMoved.addListener(moved);
-  chrome.tabs.onActivated.addListener(activated);
-  return () => {
-    chrome.tabs.onCreated.removeListener(created);
-    chrome.tabs.onUpdated.removeListener(updated);
-    chrome.tabs.onRemoved.removeListener(removed);
-    chrome.tabs.onMoved.removeListener(moved);
-    chrome.tabs.onActivated.removeListener(activated);
+  const bindingsChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
+    if (Object.keys(changes).some(key => key.startsWith(PIN_PREFIX))) onChanged();
   };
+  function listen<T extends unknown[]>(
+    event: chrome.events.Event<(...args: T) => void>,
+    listener: (...args: T) => void,
+  ) {
+    event.addListener(listener);
+    return () => event.removeListener(listener);
+  }
+  const cleanups = [
+    listen(chrome.storage.session.onChanged, bindingsChanged),
+    listen(chrome.tabs.onCreated, created),
+    listen(chrome.tabs.onUpdated, (_id, _changes, tab) => { if (local(tab?.windowId)) onChanged(); }),
+    listen(chrome.tabs.onRemoved, (_id, info) => { if (local(info?.windowId)) onChanged(); }),
+    listen(chrome.tabs.onMoved, (_id, info) => { if (local(info.windowId)) onChanged(); }),
+    listen(chrome.tabs.onActivated, info => { if (local(info.windowId)) onChanged(); }),
+    listen(chrome.tabs.onAttached, (_id, info) => { if (local(info.newWindowId)) onChanged(); }),
+    listen(chrome.tabs.onDetached, (_id, info) => { if (local(info.oldWindowId)) onChanged(); }),
+    listen(chrome.tabs.onReplaced, onChanged),
+  ];
+  return () => cleanups.forEach(unsubscribe => unsubscribe());
 }

@@ -1,172 +1,82 @@
-/**
- * Shared Component Logic - Common functionality between overlay.js and popup.js
- * 
- * Purpose: Eliminate code duplication by extracting shared spotlight UI logic
- * Key Functions: Result combination, display updates, result rendering, event handling patterns
- * Architecture: Stateless utility functions that can be used by both overlay and popup contexts
- * 
- * Critical Notes:
- * - Functions are designed to work with both content script (overlay) and popup contexts
- * - Uses dependency injection pattern to avoid tight coupling to specific implementations
- * - Memory optimized using the SearchResult object pool for temporary objects
- * - Compatible with both ES6 modules (popup) and bundled IIFE (overlay)
- */
-
 import { SpotlightUtils } from './ui-utilities.js';
+import { ResultType } from './search-types.js';
 
-export class SharedSpotlightLogic {
-    static getResultBucket(result) {
-        switch (result?.type) {
-            case 'pinned-tab':
-                return 3;
-            case 'open-tab':
-                return 2;
-            case 'search-query':
-            case 'url-suggestion':
-                return 1;
-            default:
-                return 0;
+export function combineResults(instant, local, remote = []) {
+    const results = [...local];
+    const urls = new Set(results.map(item => item.url).filter(Boolean));
+    const exact = instant?.url && local.some(item => item.url === instant.url &&
+        (item.type === ResultType.OPEN_TAB || item.type === ResultType.PINNED_TAB));
+    if (instant && !exact) {
+        // An explicitly typed address wins over partial matches. Never silently
+        // substitute a different query, path, or scheme for the user's text.
+        if (instant.url) {
+            return [instant, ...local.filter(item => item.url !== instant.url)];
         }
+        results.push(instant);
     }
-
-    /**
-     * Combine instant and async suggestions with deduplication
-     * @param {Object} instantSuggestion - The instant suggestion object (may be null)
-     * @param {Array} asyncSuggestions - Array of async suggestion results
-     * @returns {Array} Combined and deduplicated results
-     */
-    static combineResults(instantSuggestion, asyncSuggestions) {
-        const combined = [];
-
-        // Add instant suggestion first (if exists)
-        if (instantSuggestion) {
-            combined.push(instantSuggestion);
-        }
-
-        // Add async suggestions, filtering out duplicates of the instant suggestion
-        for (const asyncResult of asyncSuggestions) {
-            const isDuplicate = instantSuggestion && SpotlightUtils.areResultsDuplicate(instantSuggestion, asyncResult);
-            if (!isDuplicate) {
-                combined.push(asyncResult);
-            }
-        }
-
-        return combined.sort((a, b) => {
-            const bucketDifference =
-                SharedSpotlightLogic.getResultBucket(b) -
-                SharedSpotlightLogic.getResultBucket(a);
-            return bucketDifference || (b.score || 0) - (a.score || 0);
-        });
+    results.sort((a, b) => b.score - a.score);
+    const queries = new Set([instant?.metadata?.query?.toLowerCase()]);
+    for (const result of remote) {
+        const query = result.metadata?.query?.toLowerCase();
+        if (queries.has(query) || urls.has(result.url)) continue;
+        results.push(result);
+        queries.add(query);
+        if (result.url) urls.add(result.url);
     }
+    return results;
+}
 
-    /**
-     * Generate HTML for results list
-     * @param {Array} results - Array of search results to render
-     * @param {string} mode - Spotlight mode ('current-tab' or 'new-tab')
-     * @returns {string} HTML string for the results
-     */
-    static generateResultsHTML(results, mode) {
-        if (!results || results.length === 0) {
-            return '<div class="arcify-spotlight-empty">Start typing to search tabs, bookmarks, and history</div>';
-        }
+function element(tag, name, text) {
+    const node = document.createElement(tag);
+    node.className = 'arcify-spotlight-' + name;
+    if (text) node.textContent = text;
+    return node;
+}
 
-        return results.map((result, index) => {
-            const formatted = SpotlightUtils.formatResult(result, mode);
-            const isSelected = index === 0; // First result is always selected by default
+export function createSpotlight(root) {
+    const wrapper = element('div', 'input-wrapper');
+    const icon = element('span', 'search-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    const input = element('input', 'input');
+    input.type = 'text';
+    input.placeholder = 'Search or enter URL…';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.autocapitalize = 'off';
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-label', 'Search tabs or enter URL');
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-autocomplete', 'list');
+    const results = element('div', 'results');
+    results.id = 'arcify-spotlight-results';
+    results.setAttribute('role', 'listbox');
+    results.setAttribute('aria-label', 'Suggestions');
+    input.setAttribute('aria-controls', results.id);
+    wrapper.append(icon, input);
+    root.replaceChildren(wrapper, results);
+    return { input, results };
+}
 
-            return `
-                <button class="arcify-spotlight-result-item ${isSelected ? 'selected' : ''}" 
-                        data-index="${index}">
-                    <img class="arcify-spotlight-result-favicon" 
-                         src="${SpotlightUtils.getFaviconUrl(result)}" 
-                         alt="favicon"
-                         data-fallback-icon="true">
-                    <div class="arcify-spotlight-result-content">
-                        <div class="arcify-spotlight-result-title">${SpotlightUtils.escapeHtml(formatted.title)}</div>
-                        <div class="arcify-spotlight-result-url">${SpotlightUtils.escapeHtml(formatted.subtitle)}${SpotlightUtils.formatDebugInfo(result)}</div>
-                    </div>
-                    <div class="arcify-spotlight-result-action">${SpotlightUtils.escapeHtml(formatted.action)}</div>
-                </button>
-            `;
-        }).join('');
-    }
-
-    /**
-     * Update results display with incremental DOM updates
-     * @param {HTMLElement} resultsContainer - The results container element
-     * @param {Array} currentResults - Current results array
-     * @param {Array} newResults - New results to display
-     * @param {string} mode - Spotlight mode
-     */
-    static updateResultsDisplay(resultsContainer, currentResults, newResults, mode) {
-        // For now, we'll do a simple full update, but this can be optimized later for incremental updates
-        const html = SharedSpotlightLogic.generateResultsHTML(newResults, mode);
-        resultsContainer.innerHTML = html;
-
-        // Setup favicon error handling for new images
-        SpotlightUtils.setupFaviconErrorHandling(resultsContainer);
-    }
-
-    /**
-     * Setup keyboard handling with SelectionManager integration
-     * @param {Object} selectionManager - SelectionManager instance for navigation
-     * @param {Function} onEnter - Handler for enter key, receives selected result
-     * @param {Function} onEscape - Handler for escape key
-     * @param {boolean} skipContainerCheck - Skip container focus check (for popup mode)
-     * @returns {Function} Event handler function for keydown events
-     */
-    static createKeyDownHandler(selectionManager, onEnter, onEscape, skipContainerCheck = true) {
-        return (e) => {
-            // Let SelectionManager handle navigation keys first
-            if (selectionManager.handleKeyDown(e, skipContainerCheck)) {
-                return; // Event was handled by selection manager
-            }
-
-            // Handle additional keys not covered by selection manager
-            switch (e.key) {
-                case 'Enter':
-                    if (onEnter) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const selected = selectionManager.getSelectedResult();
-                        if (selected) {
-                            onEnter(selected, e);
-                        }
-                    }
-                    break;
-
-                case 'Escape':
-                    if (onEscape) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onEscape(e);
-                    }
-                    break;
-            }
-        };
-    }
-
-    /**
-     * Setup common result click handling with event delegation
-     * @param {HTMLElement} resultsContainer - Container element for results
-     * @param {Function} onResultClick - Handler for result clicks, receives (result, index)
-     * @param {Function} getCurrentResults - Function that returns current results array
-     */
-    static setupResultClickHandling(resultsContainer, onResultClick, getCurrentResults) {
-        // Use event delegation for better performance
-        resultsContainer.addEventListener('click', (e) => {
-            const item = e.target.closest('.arcify-spotlight-result-item');
-            if (item) {
-                const currentResults = getCurrentResults();
-                if (currentResults) {
-                    const index = parseInt(item.dataset.index);
-                    const result = currentResults[index];
-                    if (result && onResultClick) {
-                        onResultClick(result, index);
-                    }
-                }
-            }
-        });
-    }
-
+export function renderResults(container, results, emptyText) {
+    const fragment = document.createDocumentFragment();
+    if (!results.length) fragment.append(element('div', 'empty', emptyText));
+    results.forEach((result, index) => {
+        const formatted = SpotlightUtils.formatResult(result);
+        const item = element('div', 'result-item');
+        item.setAttribute('role', 'option');
+        item.id = 'arcify-result-' + index;
+        item.dataset.index = String(index);
+        const icon = element('img', 'result-favicon');
+        icon.alt = '';
+        icon.loading = 'lazy';
+        icon.addEventListener('error', () => { icon.src = chrome.runtime.getURL('assets/default_icon.png'); }, { once: true });
+        icon.src = SpotlightUtils.getFaviconUrl(result);
+        const details = element('div', 'result-content');
+        details.append(element('div', 'result-title', formatted.title),
+            element('div', 'result-url', formatted.subtitle));
+        item.append(icon, details, element('div', 'result-action', formatted.action));
+        fragment.append(item);
+    });
+    container.replaceChildren(fragment);
 }

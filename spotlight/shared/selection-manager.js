@@ -1,38 +1,19 @@
-// selection-manager.js - Shared selection management for spotlight components
-// Consolidates identical SelectionManager implementations from overlay.js and popup.js
-
+// The input retains focus. aria-activedescendant tracks the keyboard cursor
+// while an optional second batch of suggestions is still arriving.
 export class SelectionManager {
-    constructor(container) {
+    constructor(container, input) {
         this.container = container;
+        this.input = input;
         this.selectedIndex = 0;
         this.results = [];
+        this.moved = false;
     }
 
-    updateResults(newResults) {
-        this.results = newResults;
-        this.selectedIndex = 0;
-        this.updateVisualSelection();
-    }
-
-    moveSelection(direction) {
-        const maxIndex = this.results.length - 1;
-
-        if (direction === 'down') {
-            this.selectedIndex = Math.min(this.selectedIndex + 1, maxIndex);
-        } else if (direction === 'up') {
-            this.selectedIndex = Math.max(this.selectedIndex - 1, 0);
-        }
-
-        this.updateVisualSelection();
-    }
-
-    moveToFirst() {
-        this.selectedIndex = 0;
-        this.updateVisualSelection();
-    }
-
-    moveToLast() {
-        this.selectedIndex = Math.max(0, this.results.length - 1);
+    updateResults(results, reset = false) {
+        const current = this.moved && !reset ? this.getSelectedResult() : null;
+        this.results = results;
+        this.selectedIndex = current ? Math.max(0, results.indexOf(current)) : 0;
+        if (reset) this.moved = false;
         this.updateVisualSelection();
     }
 
@@ -43,51 +24,30 @@ export class SelectionManager {
     updateVisualSelection() {
         const items = this.container.querySelectorAll('.arcify-spotlight-result-item');
         items.forEach((item, index) => {
-            item.classList.toggle('selected', index === this.selectedIndex);
+            const selected = index === this.selectedIndex;
+            item.classList.toggle('selected', selected);
+            item.setAttribute('aria-selected', String(selected));
         });
-
-        // Auto-scroll selected item into view
-        if (items[this.selectedIndex]) {
-            items[this.selectedIndex].scrollIntoView({
-                behavior: 'smooth',
-                block: 'nearest'
-            });
+        const active = items[this.selectedIndex];
+        if (active) {
+            this.input.setAttribute('aria-activedescendant', active.id);
+            active.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        } else {
+            this.input.removeAttribute('aria-activedescendant');
         }
     }
 
-    // Enhanced keyboard navigation (can be extended with more features)
-    handleKeyDown(event, skipContainerCheck = false) {
-        if (!skipContainerCheck && !this.container.contains(document.activeElement)) {
-            return false; // Not handling this event
-        }
-
-        switch (event.key) {
-            case 'ArrowDown':
-                event.preventDefault();
-                event.stopPropagation();
-                this.moveSelection('down');
-                return true;
-
-            case 'ArrowUp':
-                event.preventDefault();
-                event.stopPropagation();
-                this.moveSelection('up');
-                return true;
-
-            case 'Home':
-                event.preventDefault();
-                event.stopPropagation();
-                this.moveToFirst();
-                return true;
-
-            case 'End':
-                event.preventDefault();
-                event.stopPropagation();
-                this.moveToLast();
-                return true;
-
-            default:
-                return false; // Not handled
-        }
+    handleKeyDown(event) {
+        const { key, shiftKey, altKey, ctrlKey, metaKey } = event;
+        if (altKey || ctrlKey || metaKey || event.isComposing || !this.results.length) return false;
+        if (key !== 'Tab' && key !== 'ArrowUp' && key !== 'ArrowDown') return false;
+        event.preventDefault();
+        event.stopPropagation();
+        const step = key === 'ArrowUp' || (key === 'Tab' && shiftKey) ? -1 : 1;
+        const count = this.results.length;
+        this.selectedIndex = (this.selectedIndex + step + count) % count;
+        this.moved = true;
+        this.updateVisualSelection();
+        return true;
     }
 }

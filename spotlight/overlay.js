@@ -1,31 +1,12 @@
-/**
- * Spotlight Overlay - Content script implementation of command bar interface
- * 
- * Purpose: Primary spotlight implementation injected into web pages as content script
- * Key Functions: Real-time search across tabs/bookmarks/history, instant suggestions, keyboard navigation
- * Architecture: Self-contained IIFE bundle with embedded UI and shared spotlight modules
- * 
- * Critical Notes:
- * - Injected by background script with automatic popup fallback for restricted URLs
- * - Bundled as single file via Vite for content script compatibility (no ES6 imports)
- * - Only injected on-demand for privacy - no persistent content script presence
- * - Uses modal dialog with backdrop blur for non-intrusive overlay experience
- * - Handles URL prefill, tab ID injection, and optimized navigation for current-tab mode
- */
-
-import { SpotlightUtils } from './shared/ui-utilities.js';
-import { SpotlightMessageClient } from './shared/message-client.js';
+import { showRecentTabs, hideRecentTabs, recentTabsVisible } from './shared/recent-overlay.js';
+import spotlightCss from './shared/spotlight-styles.css?inline';
 import { SpotlightTabMode } from './shared/search-types.js';
-import {
-    getSpotlightMarkup,
-    mountSpotlightController
-} from './shared/spotlight-controller.js';
+import { mountSpotlightController } from './shared/spotlight-controller.js';
 import { Logger } from '../logger.js';
 
-// Reinjection after an extension reload must not invoke handlers from the old,
-// invalidated content-script context.
-document.getElementById('arcify-spotlight-dialog')?.remove();
-document.getElementById('arcify-spotlight-styles')?.remove();
+// A previous extension instance may have left its dialog open on reload.
+window.arcifyCloseSpotlight?.();
+document.querySelector('[data-arcify-spotlight-host]')?.remove();
 
 const pinnedNavigationGuard = window.arcifyPinnedNavigationGuard || {
     enabled: false,
@@ -56,7 +37,18 @@ if (!window.arcifyTabSwitcherKeyListenerInstalled) {
             return;
         }
 
+        hideRecentTabs();
         chrome.runtime.sendMessage({ action: 'tabSwitcherKeyUp' }).catch(() => {});
+    }, true);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) hideRecentTabs();
+    });
+    window.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !recentTabsVisible()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        hideRecentTabs();
+        chrome.runtime.sendMessage({ action: 'tabSwitcherKeyUp', cancel: true }).catch(() => {});
     }, true);
 }
 
@@ -93,7 +85,7 @@ async function syncPinnedNavigationGuardState() {
 }
 
 async function handlePinnedNavigationClick(event) {
-    const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement && node.hasAttribute('href'));
     if (shouldIgnoreGuardedClick(event, anchor)) {
         return;
     }
@@ -107,10 +99,11 @@ async function handlePinnedNavigationClick(event) {
     event.stopPropagation();
 
     try {
-        await chrome.runtime.sendMessage({
+        const response = await chrome.runtime.sendMessage({
             action: 'openPinnedNavigationLink',
             url: href
         });
+        if (!response?.success) throw new Error(response?.error || 'Could not open link');
     } catch (error) {
         Logger.log('[PinnedNavigationGuard] Failed to open outbound link in new tab:', error);
         window.location.href = href;
@@ -127,38 +120,45 @@ if (window.arcifyPinnedNavigationClickListener) {
 window.arcifyPinnedNavigationClickListener = handlePinnedNavigationClick;
 document.addEventListener('click', handlePinnedNavigationClick, true);
 
-/**
- * DORMANT CONTENT SCRIPT ARCHITECTURE
- * 
- * Problem: Traditional script injection via chrome.scripting.executeScript() causes 1-2s delays
- * on slow-loading pages because it waits for the page's resources to load before injection.
- * 
- * Solution: Pre-inject spotlight as a dormant content script that loads immediately when the
- * page starts (document_start), then activate it instantly via messaging when needed.
- * 
- * Benefits:
- * - Eliminates injection delay: 1-2s → 50-100ms (20-40x faster)
- * - No blocking on page load resources (images, stylesheets, etc.)
- * - Instant activation via lightweight message passing
- * - Graceful fallback to legacy injection for compatibility
- */
+// A blob favicon can disappear as soon as the site updates its unread count.
+// Only read the current document's actual icon, never arbitrary page blobs.
+async function readBlobFavicon(url) {
+    if (!url?.startsWith('blob:') || new URL(url).origin !== location.origin) return null;
+    const icons = document.querySelectorAll('link[rel~="icon" i]');
+    if (![...icons].some(link => link.href === url)) return null;
+    const blob = await (await fetch(url)).blob();
+    if (!blob.type.startsWith('image/') || blob.size > 512 * 1024) return null;
+    return new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+    });
+}
 
 function handleArcifyRuntimeMessage(message, sender, sendResponse) {
-    if (message.action === 'activateSpotlight') {
-        window.arcifySpotlightTabMode = message.mode;
-        window.arcifyCurrentTabUrl = message.tabUrl;
-        window.arcifyCurrentTabId = message.tabId;
-
-        void activateSpotlight(message.mode)
-            .then(() => sendResponse({ success: true }))
-            .catch((error) => {
-                Logger.error('[Spotlight] Activation failed:', error);
-                sendResponse({
-                    success: false,
-                    error: error instanceof Error ? error.message : String(error)
-                });
-            });
+    if (message.action === 'showRecentTabs' || message.action === 'hideRecentTabs') {
+        if (message.action === 'showRecentTabs') showRecentTabs(message);
+        else hideRecentTabs(message.token);
+        sendResponse({ success: true });
+        return false;
+    }
+    if (message.action === 'readBlobFavicon') {
+        void readBlobFavicon(message.url).then(icon => sendResponse({ icon }), () => sendResponse({ icon: null }));
         return true;
+    }
+    if (message.action === 'activateSpotlight') {
+        try {
+            if (window.arcifyCloseSpotlight) window.arcifyCloseSpotlight();
+            else openSpotlight(message);
+            sendResponse({ success: true });
+        } catch (error) {
+            window.arcifyCloseSpotlight?.();
+            sendResponse({ success: false, error: String(error) });
+        }
+    } else if (message.action === 'closeSpotlight') {
+        window.arcifyCloseSpotlight?.();
+        sendResponse({ success: true });
     } else if (message.action === 'updatePinnedNavigationGuard') {
         setPinnedNavigationGuardState(message);
         sendResponse({ success: true });
@@ -180,330 +180,62 @@ if (window.arcifyRuntimeMessageListener) {
 window.arcifyRuntimeMessageListener = handleArcifyRuntimeMessage;
 chrome.runtime.onMessage.addListener(handleArcifyRuntimeMessage);
 
+// The manifest runs this script at document_start. A page restored from
+// back/forward cache may have missed pin changes while it was frozen.
 syncPinnedNavigationGuardState();
+if (!window.arcifyPinnedPageShowListener) {
+    window.arcifyPinnedPageShowListener = event => {
+        if (event.persisted) void syncPinnedNavigationGuardState();
+    };
+    window.addEventListener('pageshow', window.arcifyPinnedPageShowListener);
+}
 
-// Main spotlight activation function
-async function activateSpotlight(spotlightTabMode = 'current-tab') {
-
-    // Handle toggle functionality for existing spotlight
-    const existingDialog = document.getElementById('arcify-spotlight-dialog');
-    if (existingDialog) {
-        if (existingDialog.open) {
-            existingDialog.close();
-            return;
-        }
-        existingDialog.remove();
-        document.getElementById('arcify-spotlight-styles')?.remove();
-        window.arcifySpotlightInjected = false;
-        window.arcifySpotlightRelayKey = null;
-    }
-
-    // Mark as injected only when creating new dialog
-    window.arcifySpotlightInjected = true;
-
-    const accentColorDefinitions = SpotlightUtils.getAccentColorCSS();
-    const spotlightCSS = `
-        ${accentColorDefinitions}
-        
-        /* Smooth transitions for color changes */
-        :root {
-            transition: --spotlight-accent-color 0.3s ease,
-                       --spotlight-accent-color-15 0.3s ease,
-                       --spotlight-accent-color-20 0.3s ease,
-                       --spotlight-accent-color-80 0.3s ease;
-        }
-        
-        #arcify-spotlight-dialog {
-            margin: 0;
-            position: fixed;
-            /* Not fully centered but this looks better than 50vh */
-            top: calc(35vh);
-            left: 50%;
-            transform: translateX(-50%);
-            border: none;
-            padding: 0;
-            background: transparent;
-            border-radius: 12px;
-            width: 650px;
-            max-width: 90vw;
-            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-        }
-
-        #arcify-spotlight-dialog::backdrop {
-            background: transparent;
-        }
-
-        .arcify-spotlight-container {
-            background: #2D2D2D;
-            border-radius: 12px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            padding: 0;
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            color: #ffffff;
-            position: relative;
-            overflow: hidden;
-        }
-
-        #arcify-spotlight-dialog .arcify-spotlight-input-wrapper {
-            display: flex;
-            align-items: center;
-            padding: 12px 24px 12px 20px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-        }
-
-        #arcify-spotlight-dialog .arcify-spotlight-search-icon {
-            width: 20px;
-            height: 20px;
-            margin-right: 12px;
-            opacity: 0.6;
-            flex-shrink: 0;
-        }
-
-        /* 
-            Specific CSS directives to override styling on specific pages (stackoverflow, chrome docs).
-            Otherwise the spotlight bar has a white background and some other weird UI.
-        */
-        #arcify-spotlight-dialog .arcify-spotlight-input {
-            flex: 1 !important;
-            background: transparent !important;
-            background-color: transparent !important;
-            background-image: none !important;
-            border: none !important;
-            border-style: none !important;
-            border-width: 0 !important;
-            border-color: transparent !important;
-            color: #ffffff !important;
-            font-size: 18px !important;
-            line-height: 24px !important;
-            padding: 8px 0 !important;
-            margin: 0 !important;
-            outline: none !important;
-            outline-style: none !important;
-            outline-width: 0 !important;
-            font-weight: 400 !important;
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
-            box-shadow: none !important;
-            border-radius: 0 !important;
-            appearance: none !important;
-            -webkit-appearance: none !important;
-            -moz-appearance: none !important;
-            text-indent: 0 !important;
-            text-shadow: none !important;
-            vertical-align: baseline !important;
-            text-decoration: none !important;
-            box-sizing: border-box !important;
-        }
-
-        #arcify-spotlight-dialog .arcify-spotlight-input::placeholder {
-            color: rgba(255, 255, 255, 0.5) !important;
-            opacity: 1 !important;
-        }
-
-        #arcify-spotlight-dialog .arcify-spotlight-input:focus {
-            outline: none !important;
-            outline-style: none !important;
-            outline-width: 0 !important;
-            border: none !important;
-            box-shadow: none !important;
-            background: transparent !important;
-            background-color: transparent !important;
-        }
-
-        .arcify-spotlight-results {
-            max-height: 270px;
-            overflow-y: auto;
-            padding: 8px 0;
-            scroll-behavior: smooth;
-            scrollbar-width: none; /* Firefox */
-            -ms-overflow-style: none; /* IE and Edge */
-        }
-
-        .arcify-spotlight-results::-webkit-scrollbar {
-            display: none; /* Chrome, Safari and Opera */
-        }
-
-        .arcify-spotlight-result-item {
-            display: flex;
-            align-items: center;
-            padding: 12px 24px 12px 20px;
-            min-height: 44px;
-            cursor: pointer;
-            transition: background-color 0.15s ease;
-            border: none;
-            background: none;
-            width: 100%;
-            text-align: left;
-            color: inherit;
-            font-family: inherit;
-        }
-
-        .arcify-spotlight-result-item:hover,
-        .arcify-spotlight-result-item:focus {
-            background: var(--spotlight-accent-color-15);
-            outline: none;
-        }
-
-        .arcify-spotlight-result-item.selected {
-            background: var(--spotlight-accent-color-20);
-        }
-
-        .arcify-spotlight-result-favicon {
-            width: 20px;
-            height: 20px;
-            margin-right: 12px;
-            border-radius: 4px;
-            flex-shrink: 0;
-        }
-
-        .arcify-spotlight-result-content {
-            flex: 1;
-            min-width: 0;
-            min-height: 32px;
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-        }
-
-        .arcify-spotlight-result-title {
-            font-size: 14px;
-            font-weight: 500;
-            color: #ffffff;
-            margin: 0 0 2px 0;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .arcify-spotlight-result-url {
-            font-size: 12px;
-            color: rgba(255, 255, 255, 0.6);
-            margin: 0;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .arcify-spotlight-result-url:empty {
-            display: none;
-        }
-
-        .arcify-spotlight-result-action {
-            font-size: 12px;
-            color: var(--spotlight-accent-color-80);
-            margin-left: 12px;
-            flex-shrink: 0;
-        }
-
-        .arcify-spotlight-loading {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            color: rgba(255, 255, 255, 0.6);
-        }
-
-        .arcify-spotlight-empty {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            color: rgba(255, 255, 255, 0.6);
-            font-size: 14px;
-        }
-
-        #arcify-spotlight-dialog {
-            animation: arcify-spotlight-show 0.2s ease-out;
-        }
-
-        @keyframes arcify-spotlight-show {
-            from {
-                opacity: 0;
-                transform: translateX(-50%) scale(0.95);
-            }
-            to {
-                opacity: 1;
-                transform: translateX(-50%) scale(1);
-            }
-        }
-
-        @media (max-width: 640px) {
-            #arcify-spotlight-dialog {
-                width: 95vw;
-                margin: 20px auto;
-            }
-            
-            #arcify-spotlight-dialog .arcify-spotlight-input {
-                font-size: 16px !important;
-            }
-        }
-    `;
-
-    // Create and inject styles
-    const styleSheet = document.createElement('style');
-    styleSheet.id = 'arcify-spotlight-styles';
-    styleSheet.textContent = spotlightCSS;
-    document.head.appendChild(styleSheet);
-
-    // Create spotlight dialog
+function openSpotlight({ mode, tabUrl }) {
+    // Use the browser's modal focus management and isolate the command bar
+    // from the page's styles, selectors and ordinary DOM inspection.
+    const host = document.createElement('div');
+    host.dataset.arcifySpotlightHost = '';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(spotlightCss);
+    shadow.adoptedStyleSheets = [sheet];
     const dialog = document.createElement('dialog');
-    dialog.id = 'arcify-spotlight-dialog';
+    dialog.setAttribute('aria-label', 'Arcify Spotlight');
+    const root = document.createElement('div');
+    root.className = 'arcify-spotlight-container';
+    dialog.append(root);
+    shadow.append(dialog);
+    document.documentElement.append(host);
 
-    dialog.innerHTML = `
-        <div class="arcify-spotlight-container">
-            ${getSpotlightMarkup('Search or enter URL...')}
-        </div>
-    `;
-
-    document.body.appendChild(dialog);
-    const mode = spotlightTabMode === SpotlightTabMode.NEW_TAB
-        ? SpotlightTabMode.NEW_TAB
-        : SpotlightTabMode.CURRENT_TAB;
-    const initialValue = mode === SpotlightTabMode.CURRENT_TAB
-        ? window.arcifyCurrentTabUrl || ''
-        : '';
-
-    let closing = false;
-    let removeGlobalCloseListener = () => {};
-    function closeSpotlight() {
-        if (closing) return;
-        closing = true;
-        removeGlobalCloseListener();
+    let controller;
+    function close() {
+        if (window.arcifyCloseSpotlight !== close) return;
+        window.arcifyCloseSpotlight = null;
+        window.arcifySpotlightRelayKey = null;
+        window.removeEventListener('pagehide', close);
+        controller?.dispose();
         if (dialog.open) dialog.close();
-        SpotlightMessageClient.notifyClosed();
-        dialog.remove();
-        styleSheet.remove();
-        window.arcifySpotlightInjected = false;
+        host.remove();
+        chrome.runtime.sendMessage({ action: 'spotlightClosed' }).catch(() => {});
     }
 
-    // Handle backdrop clicks
-    dialog.addEventListener('click', (e) => {
-        if (e.target === dialog) {
-            closeSpotlight();
-        }
+    window.arcifyCloseSpotlight = close;
+    window.addEventListener('pagehide', close);
+    dialog.addEventListener('close', close);
+    dialog.addEventListener('click', event => {
+        if (event.target === dialog) close();
     });
-
-    dialog.addEventListener('close', closeSpotlight);
-
-    // Listen for global close messages from background script
-    removeGlobalCloseListener = SpotlightMessageClient.setupGlobalCloseListener(() => {
-        const existingDialog = document.getElementById('arcify-spotlight-dialog');
-        if (existingDialog && existingDialog.open) {
-            closeSpotlight();
-        }
-    });
-
-    // Show dialog and focus input
+    for (const type of ['keydown', 'keyup', 'keypress', 'input', 'paste']) {
+        dialog.addEventListener(type, event => event.stopPropagation());
+    }
     dialog.showModal();
-
-    // Notify background that spotlight opened in this tab
-    SpotlightMessageClient.notifyOpened();
-
-    const controller = mountSpotlightController({
-        root: dialog,
+    controller = mountSpotlightController({
+        root,
         mode,
-        initialValue,
-        onBeforeAction: closeSpotlight,
-        onEscape: closeSpotlight
+        initialValue: mode === SpotlightTabMode.CURRENT_TAB ? tabUrl : '',
+        onSuccess: close,
+        onEscape: close,
     });
     window.arcifySpotlightRelayKey = controller.relayKey;
+    chrome.runtime.sendMessage({ action: 'spotlightOpened' }).catch(() => {});
 }

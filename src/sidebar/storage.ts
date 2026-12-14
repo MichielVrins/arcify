@@ -1,7 +1,7 @@
-import type { ArchivedTab, DurableSidebarState, PinnedItem } from './types';
+import { sidebarKey } from '../../tabSession.js';
+import type { DurableSidebarState, PinnedItem, SidebarSession } from './types';
 
 const SIDEBAR_KEY = 'sidebarState';
-const ARCHIVE_KEY = 'archivedTabs';
 
 function normalizeItem(raw: unknown): PinnedItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -35,8 +35,11 @@ export function defaultDurableState(): DurableSidebarState {
 
 export async function loadDurableState(): Promise<DurableSidebarState> {
   const stored = await chrome.storage.local.get(SIDEBAR_KEY);
-  const raw = stored[SIDEBAR_KEY] as Record<string, unknown> | undefined;
-  if (!raw) return defaultDurableState();
+  return normalizeDurableState(stored[SIDEBAR_KEY]);
+}
+
+export function normalizeDurableState(raw: unknown): DurableSidebarState {
+  if (!raw || typeof raw !== 'object' || !('pinnedItems' in raw)) return defaultDurableState();
   return {
     version: 2,
     pinnedItems: Array.isArray(raw.pinnedItems)
@@ -45,21 +48,22 @@ export async function loadDurableState(): Promise<DurableSidebarState> {
   };
 }
 
-let saveQueue = Promise.resolve();
-
-export function saveDurableState(state: DurableSidebarState): Promise<void> {
-  const snapshot = structuredClone(state);
-  saveQueue = saveQueue.catch(() => undefined).then(async () => {
-    await chrome.storage.local.set({ [SIDEBAR_KEY]: snapshot });
+// Every sidebar shares the same pin tree. Apply each edit to the latest tree
+// under an extension-origin lock, including edits delayed by close animations.
+export async function editPinnedItems(edit: (items: PinnedItem[]) => PinnedItem[]): Promise<void> {
+  await navigator.locks.request(SIDEBAR_KEY, async () => {
+    const current = await loadDurableState();
+    const pinnedItems = edit(current.pinnedItems);
+    if (pinnedItems === current.pinnedItems) return;
+    await chrome.storage.local.set({ [SIDEBAR_KEY]: { ...current, pinnedItems } });
   });
-  return saveQueue;
 }
 
-export async function loadArchivedTabs(): Promise<ArchivedTab[]> {
-  const stored = await chrome.storage.local.get(ARCHIVE_KEY);
-  return Array.isArray(stored[ARCHIVE_KEY]) ? stored[ARCHIVE_KEY] : [];
+export async function loadSession(windowId: number): Promise<SidebarSession | undefined> {
+  const key = sidebarKey(windowId);
+  return (await chrome.storage.session.get(key))[key] as SidebarSession | undefined;
 }
 
-export async function saveArchivedTabs(tabs: ArchivedTab[]): Promise<void> {
-  await chrome.storage.local.set({ [ARCHIVE_KEY]: tabs });
+export async function saveSession(windowId: number, session: SidebarSession): Promise<void> {
+  await chrome.storage.session.set({ [sidebarKey(windowId)]: session });
 }

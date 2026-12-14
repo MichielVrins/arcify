@@ -1,17 +1,3 @@
-/**
- * Scoring Constants - Centralized scoring system for all spotlight results
- * 
- * Purpose: Defines the base scoring hierarchy for all result types in the spotlight system
- * Key Functions: Provides consistent scoring across all data providers and result types
- * Architecture: Simple constants export with clear hierarchy documentation
- * 
- * Critical Notes:
- * - Higher scores appear first in search results
- * - Instant suggestions always get the highest priority (1000)
- * - User content (bookmarks, history) prioritized over external suggestions
- * - Fuzzy matches positioned strategically between history and top sites
- */
-
 // Base scores for each result type (higher = appears first)
 export const BASE_SCORES = {
     // Generic actions rank highly, but exact open-tab matches can outrank them.

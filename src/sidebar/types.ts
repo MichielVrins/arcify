@@ -30,20 +30,26 @@ export interface TabSnapshot {
   title: string;
   url: string;
   favIconUrl?: string;
+  status?: chrome.tabs.Tab['status'];
   splitViewId: number | null;
   active: boolean;
   audible: boolean;
+  muted: boolean;
   discarded: boolean;
+  incognito: boolean;
 }
 
-export interface RuntimeSidebarState {
-  tabs: TabSnapshot[];
+export interface SidebarSession {
   temporaryTabOrder: number[];
+  temporaryTitles: Record<number, string>;
+  expandedFolderIds: string[];
+}
+
+export interface RuntimeSidebarState extends SidebarSession {
+  tabs: TabSnapshot[];
   activeTabId: number | null;
   tabIdByItemId: Record<string, number>;
   itemIdByTabId: Record<number, string>;
-  expandedFolderIds: string[];
-  temporaryTitles: Record<number, string>;
 }
 
 export interface SidebarState {
@@ -75,12 +81,16 @@ export interface TabRowViewModel {
   title: string;
   url: string;
   pinnedUrl: string | null;
-  faviconUrl: string;
+  favIconUrl?: string;
+  status?: chrome.tabs.Tab['status'];
   active: boolean;
   pinned: boolean;
   favorite: boolean;
   open: boolean;
+  canArchive: boolean;
   navigatedAway: boolean;
+  audible: boolean;
+  muted: boolean;
   splitViewId: number | null;
 }
 
@@ -91,6 +101,5 @@ export interface ArchivedTab {
 }
 
 export interface RuntimeMessageMap {
-  ensurePinnedNavigationGuard: { action: 'ensurePinnedNavigationGuard'; tabId: number };
   toggleSpotlightNewTab: { command: 'toggleSpotlightNewTab' };
 }

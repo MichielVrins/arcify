@@ -89,6 +89,8 @@ function getExtensionPlugins(isDev = false) {
         
         // Copy spotlight files except overlay.js (overlay is built separately), newtab.js (built separately), and popup files
         if (await fs.pathExists('spotlight')) {
+          // The overlay and new-tab builds also create this directory in parallel.
+          await fs.ensureDir(`${outDir}/spotlight`);
           await fs.copy('spotlight', `${outDir}/spotlight`, {
             filter: (src) => {
               // Exclude overlay.js (built separately as IIFE)

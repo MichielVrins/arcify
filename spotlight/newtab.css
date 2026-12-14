@@ -21,11 +21,10 @@ body {
 }
 
 #spotlight-container {
-    width: 100%;
-    max-width: 650px;
-    padding: 0 20px;
-    visibility: hidden;
-    /* Hidden by default until JS enables it */
+    width: min(650px, 92vw);
+    box-shadow: 0 20px 60px rgb(0 0 0 / 28%);
 }
 
-/* Spotlight styles will be injected by the JavaScript */
+#spotlight-container:empty {
+    visibility: hidden;
+}

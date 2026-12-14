@@ -77,6 +77,9 @@
       },
       "description": "Open Spotlight"
     },
+    "editCurrentUrl": {
+      "description": "Open Spotlight with the current address selected"
+    },
     "copyCurrentUrl": {
       "description": "Copy current tab URL"
     },

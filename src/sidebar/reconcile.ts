@@ -1,3 +1,4 @@
+import { Utils } from '../../utils.js';
 import { flattenPinnedLinks } from './tree';
 import type {
   DurableSidebarState,
@@ -5,19 +6,12 @@ import type {
   TabSnapshot,
 } from './types';
 
-function urlKey(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return url.split('#')[0].split('?')[0];
-  }
-}
+const urlKey = Utils.getPinnedUrlKey;
 
 export function reconcileTabs(
   durable: DurableSidebarState,
   tabs: TabSnapshot[],
-  legacyBindings: Record<number, string>,
+  bindings: Record<number, string>,
   allowUrlRecovery = true,
 ): Pick<RuntimeSidebarState, 'tabIdByItemId' | 'itemIdByTabId'> {
   const links = flattenPinnedLinks(durable.pinnedItems);
@@ -28,7 +22,7 @@ export function reconcileTabs(
   const itemIdByTabId: Record<number, string> = {};
 
   for (const tab of tabs) {
-    const itemId = legacyBindings[tab.id];
+    const itemId = bindings[tab.id];
     if (
       !itemId ||
       !validItemIds.has(itemId) ||
@@ -47,24 +41,30 @@ export function reconcileTabs(
     return { tabIdByItemId, itemIdByTabId };
   }
 
-  for (const item of links) {
-    if (claimedItems.has(item.id)) continue;
-    const exact = tabs.filter(
-      tab => !claimedTabs.has(tab.id) && tab.url === item.url,
-    );
-    const normalized =
-      exact.length === 0
-        ? tabs.filter(
-            tab => !claimedTabs.has(tab.id) && urlKey(tab.url) === urlKey(item.url),
-          )
-        : [];
-    const candidates = exact.length ? exact : normalized;
-    if (candidates.length !== 1) continue;
-    const tab = candidates[0];
-    tabIdByItemId[item.id] = tab.id;
-    itemIdByTabId[tab.id] = item.id;
-    claimedTabs.add(tab.id);
-    claimedItems.add(item.id);
+  // Reserve exact matches before ignoring query/hash changes. A normalized
+  // match must be unambiguous in both directions (e.g. two saved searches).
+  for (const key of [(url: string) => url, urlKey]) {
+    const unclaimed = links.filter(item => !claimedItems.has(item.id));
+    const uniqueTabs = new Map<string, TabSnapshot | null>();
+    for (const tab of tabs) {
+      if (claimedTabs.has(tab.id)) continue;
+      const url = key(tab.url);
+      uniqueTabs.set(url, uniqueTabs.has(url) ? null : tab);
+    }
+    const counts = new Map<string, number>();
+    for (const item of unclaimed) {
+      const url = key(item.url);
+      counts.set(url, (counts.get(url) || 0) + 1);
+    }
+    for (const item of unclaimed) {
+      const url = key(item.url);
+      const tab = uniqueTabs.get(url);
+      if (!tab || counts.get(url) !== 1) continue;
+      tabIdByItemId[item.id] = tab.id;
+      itemIdByTabId[tab.id] = item.id;
+      claimedTabs.add(tab.id);
+      claimedItems.add(item.id);
+    }
   }
 
   return { tabIdByItemId, itemIdByTabId };

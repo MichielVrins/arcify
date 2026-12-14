@@ -17,15 +17,19 @@ Notable changes:
 
 ## Features
 
-- Vertical tab management
-- Keyboard shortcuts for quick access
-- Clean, minimal interface
+- Pin links, organize them in folders, and keep favorites above the tab list.
+- Click the favicon of a pin that has navigated away to return to its saved page. The context menu also offers **Back to Pinned URL** and **Replace Pinned URL**.
+- Middle-click to close a live tab. Closing a pin or favorite this way keeps the saved link.
+- Click the speaker to mute or unmute a tab, or use the tab's context menu. **Duplicate Tab** uses Chrome's built-in duplication for open tabs.
+- Reopening the sidebar in the same browser session restores each window's temporary tab order, custom names, and expanded folders. Pins and folders persist across restarts.
+- Collapsed folders show the active tab by default. Enable **Show All Open Tabs in Collapsed Folders** in Settings to show the other open tabs too.
+- **Close Tabs Below** respects split rows and keeps both halves of the selected split open.
 
 ## Development Setup
 
 ### Prerequisites
 
-- Node.js (v16 or higher)
+- Node.js (v20 or higher)
 - pnpm
 - Google Chrome or Chromium-based browser
 - Git (for version control)
@@ -92,6 +96,8 @@ Notable changes:
 ### Build Scripts
 
 - `pnpm run dev` - Development build with file watching
+- `pnpm test` - Run regression tests
+- `pnpm run typecheck` - Check sidebar types
 - `pnpm run build` - Production build
 - `pnpm run build:zip` - Build and create zip package
 - `pnpm run zip` - Create zip from existing build
